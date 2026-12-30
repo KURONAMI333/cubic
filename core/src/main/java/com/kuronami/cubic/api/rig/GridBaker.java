@@ -1,0 +1,168 @@
+package com.kuronami.cubic.api.rig;
+
+import com.kuronami.cubic.api.voxel.GridSpec;
+import com.kuronami.cubic.api.voxel.VoxelFrame;
+import com.kuronami.cubic.api.voxel.VoxelWriter;
+import com.kuronami.cubic.internal.GridVoxelWriter;
+import com.kuronami.cubic.internal.RigRasterizer;
+import com.kuronami.cubic.internal.SparseTiledGrid;
+import com.kuronami.cubic.internal.TilePool;
+import com.kuronami.cubic.internal.TiledVoxelMesher;
+import java.util.Objects;
+import java.util.function.Consumer;
+
+/**
+ * Caller-owned baker that rasterizes rigs or custom voxel geometry into immutable {@link VoxelFrame}
+ * instances using a private sparse 32x32x32 tiled grid and greedy mesher.
+ *
+ * <p><strong>Recommended usage:</strong> Share <strong>one {@code GridBaker} per thread</strong>
+ * (for example, a single instance on the Minecraft client main thread shared across all rigs and
+ * block entities). Because {@code GridBaker} clears its scratch grid between bakes and returns
+ * immutable {@link VoxelFrame} instances, sharing one baker across {@code N} rigs keeps scratch-tile
+ * memory bounded to a single rig instead of scaling with {@code N}. Call {@link #trimPool()} or
+ * {@link #trimPool(int)} on level unload or idle periods to release pooled scratch tiles.
+ *
+ * <p><strong>Thread-safety &amp; reentrancy:</strong> {@code GridBaker} is <strong>NOT thread-safe</strong>,
+ * holds zero static or globally shared mutable state, and rejects reentrant invocations with
+ * {@link IllegalStateException}. Produced {@link VoxelFrame} instances are completely immutable and
+ * safe to share across threads.
+ */
+public final class GridBaker {
+    private final TilePool tilePool = new TilePool();
+    private final SparseTiledGrid grid = new SparseTiledGrid(tilePool);
+    private final TiledVoxelMesher mesher = new TiledVoxelMesher();
+    private final RigRasterizer rasterizer = new RigRasterizer();
+
+    private boolean baking;
+    private long lastRasterNanos;
+    private long lastMeshNanos;
+    private int lastTileCount;
+    private long lastGridMemoryBytes;
+
+    public VoxelFrame bake(VoxelRigDef def, RigPose pose, GridSpec spec, VoxelFrame previous) {
+        return bake(def, pose, spec, previous, true);
+    }
+
+    public VoxelFrame bake(VoxelRigDef def, RigPose pose, GridSpec spec, VoxelFrame previous, boolean buildShadow) {
+        Objects.requireNonNull(def, "def");
+        Objects.requireNonNull(spec, "spec");
+        if (baking) {
+            throw new IllegalStateException("Reentrant GridBaker invocation is not allowed");
+        }
+        RigPose effectivePose = pose != null ? pose : RigPose.IDENTITY;
+
+        baking = true;
+        grid.clear();
+        try {
+            long rasterStart = System.nanoTime();
+            rasterizer.rasterize(def, effectivePose, spec, grid);
+            long rasterEnd = System.nanoTime();
+            lastRasterNanos = rasterEnd - rasterStart;
+            return finishBake(spec, previous, buildShadow);
+        } finally {
+            grid.clear();
+            baking = false;
+        }
+    }
+
+    public VoxelFrame bakeCustom(GridSpec spec, VoxelFrame previous, Consumer<VoxelWriter> painter) {
+        return bakeCustom(spec, previous, true, painter);
+    }
+
+    public VoxelFrame bakeCustom(
+            GridSpec spec, VoxelFrame previous, boolean buildShadow, Consumer<VoxelWriter> painter) {
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(painter, "painter");
+        if (baking) {
+            throw new IllegalStateException("Reentrant GridBaker invocation is not allowed");
+        }
+
+        baking = true;
+        grid.clear();
+        GridVoxelWriter writer = new GridVoxelWriter(grid, spec);
+        try {
+            long rasterStart = System.nanoTime();
+            try {
+                painter.accept(writer);
+            } finally {
+                writer.deactivate();
+            }
+            long rasterEnd = System.nanoTime();
+            lastRasterNanos = rasterEnd - rasterStart;
+            return finishBake(spec, previous, buildShadow);
+        } finally {
+            grid.clear();
+            baking = false;
+        }
+    }
+
+    /**
+     * Releases all retained scratch tiles from this baker's internal pool.
+     */
+    public void trimPool() {
+        trimPool(0);
+    }
+
+    /**
+     * Trims this baker's internal scratch tile pool down to at most {@code maxRetainedTiles} tiles.
+     *
+     * @param maxRetainedTiles maximum number of pooled scratch tiles to keep ({@code >= 0})
+     * @throws IllegalArgumentException if {@code maxRetainedTiles < 0}
+     * @throws IllegalStateException if invoked reentrantly during an active bake
+     */
+    public void trimPool(int maxRetainedTiles) {
+        if (baking) {
+            throw new IllegalStateException("Cannot trim pool while GridBaker is actively baking");
+        }
+        tilePool.trim(maxRetainedTiles);
+    }
+
+    /**
+     * Returns the number of scratch tiles currently retained in this baker's internal pool.
+     */
+    public int pooledTileCount() {
+        return tilePool.pooledCount();
+    }
+
+    public long lastRasterNanos() {
+        return lastRasterNanos;
+    }
+
+    public long lastMeshNanos() {
+        return lastMeshNanos;
+    }
+
+    public int lastTileCount() {
+        return lastTileCount;
+    }
+
+    public long lastGridMemoryBytes() {
+        return lastGridMemoryBytes;
+    }
+
+    private VoxelFrame finishBake(GridSpec spec, VoxelFrame previous, boolean buildShadow) {
+        lastTileCount = grid.tileCount();
+        lastGridMemoryBytes = grid.estimatedMemoryBytes();
+
+        if (grid.isEmpty()) {
+            lastMeshNanos = 0L;
+            return VoxelFrame.EMPTY;
+        }
+
+        long hash = grid.computeCanonicalHash(spec);
+        if (previous != null
+                && !previous.isEmpty()
+                && previous.spec().equals(spec)
+                && previous.occupancyHash() == hash
+                && (!buildShadow || previous.hasShadow())) {
+            lastMeshNanos = 0L;
+            return previous;
+        }
+
+        long meshStart = System.nanoTime();
+        VoxelFrame frame = mesher.mesh(grid, spec, hash, buildShadow);
+        long meshEnd = System.nanoTime();
+        lastMeshNanos = meshEnd - meshStart;
+        return frame;
+    }
+}

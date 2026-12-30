@@ -1,0 +1,27 @@
+{
+    "schemaVersion": 1,
+    "id": "${mod_id}",
+    "version": "${version}",
+    "name": "${mod_name}",
+    "description": "${description}",
+    "authors": [
+        "${mod_author}"
+    ],
+    "contact": {
+        "sources": "https://github.com/KURONAMI333/cubic"
+    },
+    "license": "${license}",
+    "icon": "assets/cubic/icon.png",
+    "environment": "client",
+    "entrypoints": {
+        "client": [
+            "com.kuronami.cubic.internal.fabric.CubicFabricClient"
+        ]
+    },
+    "depends": {
+        "fabricloader": ">=${fabric_loader_min_version}",
+        "fabric-api": "*",
+        "minecraft": ">=26.3 <26.4",
+        "java": ">=${java_version}"
+    }
+}

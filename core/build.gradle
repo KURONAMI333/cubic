@@ -1,0 +1,93 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+}
+
+// Keep build outputs isolated per root Gradle invocation (1.21.1 / mc-1.20.1 / mc-26.3).
+layout.buildDirectory = file("${rootProject.layout.buildDirectory.get().asFile}/core-build")
+
+java {
+    withSourcesJar()
+    withJavadocJar()
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17
+}
+
+tasks.named('javadoc', Javadoc) {
+    source = fileTree(file('src/main/java')) {
+        include 'com/kuronami/cubic/api/**'
+    }
+    options.encoding = 'UTF-8'
+    options.addStringOption('Xdoclint:none', '-quiet')
+}
+
+tasks.named('jar', Jar) {
+    from(projectDir.parentFile.toPath().resolve('LICENSE').toFile()) {
+        rename { "${it}_cubic" }
+    }
+}
+
+tasks.named('sourcesJar', Jar) {
+    from(projectDir.parentFile.toPath().resolve('LICENSE').toFile()) {
+        rename { "${it}_cubic" }
+    }
+}
+
+tasks.named('test', Test) {
+    useJUnitPlatform()
+    systemProperty 'cubic.coreDir', projectDir.absolutePath
+    def benchOut = System.getProperty('cubic.benchOut')
+    if (benchOut != null) {
+        systemProperty 'cubic.benchOut', benchOut
+    }
+}
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            from components.java
+            artifactId = 'cubic-core'
+            pom {
+                name = 'Cubic Core'
+                description = 'Pure Java 17 grid-locked voxel animation, articulated rig rasterization, and physics core for Cubic.'
+                url = 'https://github.com/KURONAMI333/cubic'
+                licenses {
+                    license {
+                        name = 'MIT License'
+                        url = 'https://opensource.org/licenses/MIT'
+                    }
+                }
+            }
+        }
+    }
+    repositories {
+        maven {
+            name = 'localRepo'
+            url = uri(new File(projectDir.parentFile, 'maven'))
+        }
+    }
+}
+
+configurations {
+    coreJava {
+        canBeResolved = false
+        canBeConsumed = true
+    }
+}
+
+artifacts {
+    coreJava file('src/main/java')
+}

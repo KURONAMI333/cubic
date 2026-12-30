@@ -1,0 +1,80 @@
+plugins {
+    id 'multiloader-loader'
+    id 'net.neoforged.moddev'
+    id 'idea'
+}
+
+base {
+    archivesName = "${mod_id}-${mod_version}+neoforge-${minecraft_version}"
+}
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            client()
+        }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+tasks.named('jar', Jar) {
+    archiveFileName.set("${mod_id}-${mod_version}+neoforge-${minecraft_version}.jar")
+}
+
+tasks.named('javadoc', Javadoc) {
+    source = files(
+        fileTree(rootProject.file('core/src/main/java')) { include 'com/kuronami/cubic/api/**' },
+        fileTree(rootProject.file('common/src/main/java')) { include 'com/kuronami/cubic/client/v1/**' }
+    )
+    options.encoding = 'UTF-8'
+    options.addStringOption('Xdoclint:none', '-quiet')
+}
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            from components.java
+            artifactId = "${mod_id}-neoforge-${minecraft_version}"
+            ['apiElements', 'runtimeElements', 'sourcesElements', 'javadocElements'].each { variant ->
+                suppressPomMetadataWarningsFor(variant)
+            }
+            pom {
+                name = "Cubic NeoForge ${minecraft_version}"
+                description = mod_description
+                url = 'https://github.com/KURONAMI333/cubic'
+                licenses {
+                    license {
+                        name = 'MIT License'
+                        url = 'https://opensource.org/licenses/MIT'
+                    }
+                }
+            }
+        }
+    }
+    repositories {
+        maven {
+            name = 'localRepo'
+            url = uri(rootProject.file('maven'))
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
