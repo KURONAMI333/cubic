@@ -276,6 +276,39 @@ public final class SparseTiledGrid {
         return splitmix64(h);
     }
 
+    /**
+     * Computes a deterministic 64-bit hash of pure voxel occupancy geometry, completely independent
+     * of voxel color, emissive flags, and insertion order.
+     */
+    public long computeGeometryHash(GridSpec spec) {
+        List<Tile32> sorted = getSortedTiles();
+        long h = FNV_OFFSET_BASIS;
+        h = mixInt(h, spec.cellsPerBlock());
+        h = mixInt(h, spec.fillMode().ordinal());
+        h = mixInt(h, sorted.size());
+        h = mixInt(h, totalOccupied);
+
+        for (int i = 0, n = sorted.size(); i < n; i++) {
+            Tile32 tile = sorted.get(i);
+            h = mixInt(h, tile.tileX);
+            h = mixInt(h, tile.tileY);
+            h = mixInt(h, tile.tileZ);
+            h = mixInt(h, tile.occupiedCount);
+
+            long[] bitsArr = tile.occupancyBits;
+            for (int w = 0; w < Tile32.BITSET_WORDS; w++) {
+                long bits = bitsArr[w];
+                if (bits == 0L) {
+                    continue;
+                }
+                h = mixInt(h, w);
+                h = mixInt(h, (int) bits);
+                h = mixInt(h, (int) (bits >>> 32));
+            }
+        }
+        return splitmix64(h);
+    }
+
     private Tile32 getOrCreateTile(int tx, int ty, int tz) {
         if (lastTile != null && lastTx == tx && lastTy == ty && lastTz == tz) {
             return lastTile;

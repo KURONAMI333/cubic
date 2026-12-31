@@ -1,5 +1,6 @@
 package com.kuronami.cubic.internal;
 
+import com.kuronami.cubic.api.rig.BoxUvLayout;
 import com.kuronami.cubic.api.voxel.GridSpec;
 import com.kuronami.cubic.api.voxel.VoxelBounds;
 import com.kuronami.cubic.api.voxel.VoxelColor;
@@ -462,6 +463,48 @@ public final class GridVoxelWriter implements VoxelWriter {
         }
         RigRasterizer.quatToMat3(qx, qy, qz, qw, quatMatScratch);
         drawBox(cx, cy, cz, quatMatScratch, sizeX, sizeY, sizeZ, sideTex, topTex, detectEmissive);
+    }
+
+    @Override
+    public void drawBox(
+            double cx, double cy, double cz,
+            double[] rotMat3x3,
+            double sizeX, double sizeY, double sizeZ,
+            BoxUvLayout uvLayout, boolean detectEmissive) {
+        checkActive();
+        Objects.requireNonNull(uvLayout, "uvLayout");
+        if (rotMat3x3 != null && rotMat3x3.length < 9) {
+            throw new IllegalArgumentException("rotMat3x3 must have length >= 9, got: " + rotMat3x3.length);
+        }
+        if (!Double.isFinite(cx) || !Double.isFinite(cy) || !Double.isFinite(cz)
+                || !Double.isFinite(sizeX) || !Double.isFinite(sizeY) || !Double.isFinite(sizeZ)
+                || sizeX <= 0.0 || sizeY <= 0.0 || sizeZ <= 0.0) {
+            return;
+        }
+        if (rotMat3x3 != null) {
+            for (int i = 0; i < 9; i++) {
+                if (!Double.isFinite(rotMat3x3[i])) {
+                    return;
+                }
+            }
+        }
+        RigRasterizer.rasterizeBox(
+                cx, cy, cz, rotMat3x3, sizeX, sizeY, sizeZ, uvLayout, detectEmissive, spec, grid);
+    }
+
+    @Override
+    public void drawBox(
+            double cx, double cy, double cz,
+            double qx, double qy, double qz, double qw,
+            double sizeX, double sizeY, double sizeZ,
+            BoxUvLayout uvLayout, boolean detectEmissive) {
+        checkActive();
+        Objects.requireNonNull(uvLayout, "uvLayout");
+        if (!Double.isFinite(qx) || !Double.isFinite(qy) || !Double.isFinite(qz) || !Double.isFinite(qw)) {
+            return;
+        }
+        RigRasterizer.quatToMat3(qx, qy, qz, qw, quatMatScratch);
+        drawBox(cx, cy, cz, quatMatScratch, sizeX, sizeY, sizeZ, uvLayout, detectEmissive);
     }
 
     private int rasterizeLine6Connected(

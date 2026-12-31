@@ -104,7 +104,7 @@ public final class RigPose {
                     qw = 1.0;
                     return;
                 }
-                double invLen = 1.0 / Math.sqrt(lenSq);
+                double invLen = 1.0 / StrictMath.sqrt(lenSq);
                 qx = nx * invLen;
                 qy = ny * invLen;
                 qz = nz * invLen;
@@ -120,19 +120,19 @@ public final class RigPose {
         public Builder rotateX(String part, double rad) {
             validateFinite(rad, "rad");
             double half = rad * 0.5;
-            return composeNormalizedQuat(part, Math.sin(half), 0.0, 0.0, Math.cos(half));
+            return composeNormalizedQuat(part, StrictMath.sin(half), 0.0, 0.0, StrictMath.cos(half));
         }
 
         public Builder rotateY(String part, double rad) {
             validateFinite(rad, "rad");
             double half = rad * 0.5;
-            return composeNormalizedQuat(part, 0.0, Math.sin(half), 0.0, Math.cos(half));
+            return composeNormalizedQuat(part, 0.0, StrictMath.sin(half), 0.0, StrictMath.cos(half));
         }
 
         public Builder rotateZ(String part, double rad) {
             validateFinite(rad, "rad");
             double half = rad * 0.5;
-            return composeNormalizedQuat(part, 0.0, 0.0, Math.sin(half), Math.cos(half));
+            return composeNormalizedQuat(part, 0.0, 0.0, StrictMath.sin(half), StrictMath.cos(half));
         }
 
         public Builder rotateAxis(String part, double ax, double ay, double az, double rad) {
@@ -144,10 +144,10 @@ public final class RigPose {
             if (lenSq <= 1e-24) {
                 throw new IllegalArgumentException("Rotation axis must be non-zero");
             }
-            double invLen = 1.0 / Math.sqrt(lenSq);
+            double invLen = 1.0 / StrictMath.sqrt(lenSq);
             double half = rad * 0.5;
-            double s = Math.sin(half) * invLen;
-            return composeNormalizedQuat(part, ax * s, ay * s, az * s, Math.cos(half));
+            double s = StrictMath.sin(half) * invLen;
+            return composeNormalizedQuat(part, ax * s, ay * s, az * s, StrictMath.cos(half));
         }
 
         public Builder rotateQuat(String part, double qx, double qy, double qz, double qw) {
@@ -159,7 +159,7 @@ public final class RigPose {
             if (lenSq <= 1e-24) {
                 throw new IllegalArgumentException("Quaternion must be non-zero");
             }
-            double invLen = 1.0 / Math.sqrt(lenSq);
+            double invLen = 1.0 / StrictMath.sqrt(lenSq);
             return composeNormalizedQuat(part, qx * invLen, qy * invLen, qz * invLen, qw * invLen);
         }
 

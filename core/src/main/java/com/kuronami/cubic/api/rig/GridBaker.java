@@ -1,5 +1,6 @@
 package com.kuronami.cubic.api.rig;
 
+import com.kuronami.cubic.api.collision.VoxelCollider;
 import com.kuronami.cubic.api.voxel.GridSpec;
 import com.kuronami.cubic.api.voxel.VoxelFrame;
 import com.kuronami.cubic.api.voxel.VoxelWriter;
@@ -8,34 +9,38 @@ import com.kuronami.cubic.internal.RigRasterizer;
 import com.kuronami.cubic.internal.SparseTiledGrid;
 import com.kuronami.cubic.internal.TilePool;
 import com.kuronami.cubic.internal.TiledVoxelMesher;
+import com.kuronami.cubic.internal.collision.VoxelColliderBuilder;
 import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
  * Caller-owned baker that rasterizes rigs or custom voxel geometry into immutable {@link VoxelFrame}
- * instances using a private sparse 32x32x32 tiled grid and greedy mesher.
+ * and/or {@link VoxelCollider} instances using a private sparse 32x32x32 tiled grid and greedy
+ * mesher/collider builder.
  *
  * <p><strong>Recommended usage:</strong> Share <strong>one {@code GridBaker} per thread</strong>
- * (for example, a single instance on the Minecraft client main thread shared across all rigs and
- * block entities). Because {@code GridBaker} clears its scratch grid between bakes and returns
- * immutable {@link VoxelFrame} instances, sharing one baker across {@code N} rigs keeps scratch-tile
- * memory bounded to a single rig instead of scaling with {@code N}. Call {@link #trimPool()} or
- * {@link #trimPool(int)} on level unload or idle periods to release pooled scratch tiles.
+ * (for example, one on the Minecraft client main thread and one on the server thread). Because
+ * {@code GridBaker} clears its scratch grid between bakes and returns immutable snapshots, sharing
+ * one baker across {@code N} rigs keeps scratch-tile memory bounded to a single rig. Call
+ * {@link #trimPool()} or {@link #trimPool(int)} on level unload or idle periods to release pooled
+ * scratch tiles.
  *
  * <p><strong>Thread-safety &amp; reentrancy:</strong> {@code GridBaker} is <strong>NOT thread-safe</strong>,
  * holds zero static or globally shared mutable state, and rejects reentrant invocations with
- * {@link IllegalStateException}. Produced {@link VoxelFrame} instances are completely immutable and
- * safe to share across threads.
+ * {@link IllegalStateException}. Produced {@link VoxelFrame}, {@link VoxelCollider}, and
+ * {@link BakedRigSnapshot} instances are completely immutable and safe to share across threads.
  */
 public final class GridBaker {
     private final TilePool tilePool = new TilePool();
     private final SparseTiledGrid grid = new SparseTiledGrid(tilePool);
     private final TiledVoxelMesher mesher = new TiledVoxelMesher();
+    private final VoxelColliderBuilder colliderBuilder = new VoxelColliderBuilder();
     private final RigRasterizer rasterizer = new RigRasterizer();
 
     private boolean baking;
     private long lastRasterNanos;
     private long lastMeshNanos;
+    private long lastColliderNanos;
     private int lastTileCount;
     private long lastGridMemoryBytes;
 
@@ -58,7 +63,8 @@ public final class GridBaker {
             rasterizer.rasterize(def, effectivePose, spec, grid);
             long rasterEnd = System.nanoTime();
             lastRasterNanos = rasterEnd - rasterStart;
-            return finishBake(spec, previous, buildShadow);
+            lastColliderNanos = 0L;
+            return finishBakeFrame(spec, previous, buildShadow);
         } finally {
             grid.clear();
             baking = false;
@@ -89,7 +95,192 @@ public final class GridBaker {
             }
             long rasterEnd = System.nanoTime();
             lastRasterNanos = rasterEnd - rasterStart;
-            return finishBake(spec, previous, buildShadow);
+            lastColliderNanos = 0L;
+            return finishBakeFrame(spec, previous, buildShadow);
+        } finally {
+            grid.clear();
+            baking = false;
+        }
+    }
+
+    /**
+     * Server-friendly fast path: bakes only a {@link VoxelCollider} using
+     * {@link CollisionSource#GEOMETRY_ONLY} with zero mesh generation.
+     */
+    public VoxelCollider bakeCollider(VoxelRigDef def, RigPose pose, GridSpec spec, VoxelCollider previous) {
+        return bakeCollider(def, pose, spec, previous, CollisionSource.GEOMETRY_ONLY);
+    }
+
+    /**
+     * Server-friendly fast path: bakes only a {@link VoxelCollider} with zero mesh generation.
+     */
+    public VoxelCollider bakeCollider(
+            VoxelRigDef def, RigPose pose, GridSpec spec, VoxelCollider previous, CollisionSource source) {
+        Objects.requireNonNull(def, "def");
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(source, "source");
+        if (baking) {
+            throw new IllegalStateException("Reentrant GridBaker invocation is not allowed");
+        }
+        RigPose effectivePose = pose != null ? pose : RigPose.IDENTITY;
+
+        baking = true;
+        grid.clear();
+        try {
+            long rasterStart = System.nanoTime();
+            if (source == CollisionSource.GEOMETRY_ONLY) {
+                rasterizer.rasterizeGeometryOnly(def, effectivePose, spec, grid);
+            } else {
+                rasterizer.rasterize(def, effectivePose, spec, grid);
+            }
+            long rasterEnd = System.nanoTime();
+            lastRasterNanos = rasterEnd - rasterStart;
+            lastMeshNanos = 0L;
+            return finishBakeCollider(spec, previous);
+        } finally {
+            grid.clear();
+            baking = false;
+        }
+    }
+
+    /**
+     * Server-friendly fast path: bakes only a {@link VoxelCollider} from custom voxel painting with
+     * zero mesh generation.
+     */
+    public VoxelCollider bakeCustomCollider(
+            GridSpec spec, VoxelCollider previous, Consumer<VoxelWriter> painter) {
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(painter, "painter");
+        if (baking) {
+            throw new IllegalStateException("Reentrant GridBaker invocation is not allowed");
+        }
+
+        baking = true;
+        grid.clear();
+        GridVoxelWriter writer = new GridVoxelWriter(grid, spec);
+        try {
+            long rasterStart = System.nanoTime();
+            try {
+                painter.accept(writer);
+            } finally {
+                writer.deactivate();
+            }
+            long rasterEnd = System.nanoTime();
+            lastRasterNanos = rasterEnd - rasterStart;
+            lastMeshNanos = 0L;
+            return finishBakeCollider(spec, previous);
+        } finally {
+            grid.clear();
+            baking = false;
+        }
+    }
+
+    /**
+     * Single-pass combined bake returning both visual {@link VoxelFrame} and {@link VoxelCollider}
+     * using {@link CollisionSource#GEOMETRY_ONLY}.
+     */
+    public BakedRigSnapshot bakeWithCollider(
+            VoxelRigDef def, RigPose pose, GridSpec spec, BakedRigSnapshot previous, boolean buildShadow) {
+        return bakeWithCollider(def, pose, spec, previous, buildShadow, CollisionSource.GEOMETRY_ONLY);
+    }
+
+    /**
+     * Single-pass combined bake returning both visual {@link VoxelFrame} and {@link VoxelCollider}.
+     * When {@code source == CollisionSource.GEOMETRY_ONLY} and the rig contains transparent or
+     * hidden faces, the collider is baked from pure geometry so its {@code geometryHash} stays
+     * bit-identical to {@link #bakeCollider}.
+     */
+    public BakedRigSnapshot bakeWithCollider(
+            VoxelRigDef def,
+            RigPose pose,
+            GridSpec spec,
+            BakedRigSnapshot previous,
+            boolean buildShadow,
+            CollisionSource source) {
+        Objects.requireNonNull(def, "def");
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(source, "source");
+        if (baking) {
+            throw new IllegalStateException("Reentrant GridBaker invocation is not allowed");
+        }
+        RigPose effectivePose = pose != null ? pose : RigPose.IDENTITY;
+
+        baking = true;
+        grid.clear();
+        try {
+            long rasterStart = System.nanoTime();
+            boolean skippedTransparent = rasterizer.rasterize(def, effectivePose, spec, grid);
+            long rasterEnd = System.nanoTime();
+            lastRasterNanos = rasterEnd - rasterStart;
+
+            VoxelFrame prevFrame = previous != null ? previous.frame() : null;
+            VoxelCollider prevCollider = previous != null ? previous.collider() : null;
+
+            VoxelFrame frame = finishBakeFrame(spec, prevFrame, buildShadow);
+
+            VoxelCollider collider;
+            if (source == CollisionSource.GEOMETRY_ONLY && skippedTransparent) {
+                grid.clear();
+                long colRasterStart = System.nanoTime();
+                rasterizer.rasterizeGeometryOnly(def, effectivePose, spec, grid);
+                long colRasterEnd = System.nanoTime();
+                lastRasterNanos += (colRasterEnd - colRasterStart);
+                collider = finishBakeCollider(spec, prevCollider);
+            } else {
+                collider = finishBakeCollider(spec, prevCollider);
+            }
+
+            if (previous != null && frame == prevFrame && collider == prevCollider) {
+                return previous;
+            }
+            if (frame.isEmpty() && collider.isEmpty()) {
+                return BakedRigSnapshot.EMPTY;
+            }
+            return new BakedRigSnapshot(frame, collider);
+        } finally {
+            grid.clear();
+            baking = false;
+        }
+    }
+
+    /**
+     * Single-pass combined bake returning both {@link VoxelFrame} and {@link VoxelCollider} from
+     * custom voxel painting.
+     */
+    public BakedRigSnapshot bakeCustomWithCollider(
+            GridSpec spec, BakedRigSnapshot previous, boolean buildShadow, Consumer<VoxelWriter> painter) {
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(painter, "painter");
+        if (baking) {
+            throw new IllegalStateException("Reentrant GridBaker invocation is not allowed");
+        }
+
+        baking = true;
+        grid.clear();
+        GridVoxelWriter writer = new GridVoxelWriter(grid, spec);
+        try {
+            long rasterStart = System.nanoTime();
+            try {
+                painter.accept(writer);
+            } finally {
+                writer.deactivate();
+            }
+            long rasterEnd = System.nanoTime();
+            lastRasterNanos = rasterEnd - rasterStart;
+
+            VoxelFrame prevFrame = previous != null ? previous.frame() : null;
+            VoxelCollider prevCollider = previous != null ? previous.collider() : null;
+
+            VoxelFrame frame = finishBakeFrame(spec, prevFrame, buildShadow);
+            VoxelCollider collider = finishBakeCollider(spec, prevCollider);
+
+            if (previous != null && frame == prevFrame && collider == prevCollider) {
+                return previous;
+            }
+            if (frame.isEmpty() && collider.isEmpty()) {
+                return BakedRigSnapshot.EMPTY;
+            }
+            return new BakedRigSnapshot(frame, collider);
         } finally {
             grid.clear();
             baking = false;
@@ -132,6 +323,10 @@ public final class GridBaker {
         return lastMeshNanos;
     }
 
+    public long lastColliderNanos() {
+        return lastColliderNanos;
+    }
+
     public int lastTileCount() {
         return lastTileCount;
     }
@@ -140,7 +335,7 @@ public final class GridBaker {
         return lastGridMemoryBytes;
     }
 
-    private VoxelFrame finishBake(GridSpec spec, VoxelFrame previous, boolean buildShadow) {
+    private VoxelFrame finishBakeFrame(GridSpec spec, VoxelFrame previous, boolean buildShadow) {
         lastTileCount = grid.tileCount();
         lastGridMemoryBytes = grid.estimatedMemoryBytes();
 
@@ -159,10 +354,36 @@ public final class GridBaker {
             return previous;
         }
 
+        long geomHash = grid.computeGeometryHash(spec);
         long meshStart = System.nanoTime();
-        VoxelFrame frame = mesher.mesh(grid, spec, hash, buildShadow);
+        VoxelFrame frame = mesher.mesh(grid, spec, hash, geomHash, buildShadow);
         long meshEnd = System.nanoTime();
         lastMeshNanos = meshEnd - meshStart;
         return frame;
+    }
+
+    private VoxelCollider finishBakeCollider(GridSpec spec, VoxelCollider previous) {
+        lastTileCount = grid.tileCount();
+        lastGridMemoryBytes = grid.estimatedMemoryBytes();
+
+        if (grid.isEmpty()) {
+            lastColliderNanos = 0L;
+            return VoxelCollider.EMPTY;
+        }
+
+        long geomHash = grid.computeGeometryHash(spec);
+        if (previous != null
+                && !previous.isEmpty()
+                && previous.spec().equals(spec)
+                && previous.geometryHash() == geomHash) {
+            lastColliderNanos = 0L;
+            return previous;
+        }
+
+        long colStart = System.nanoTime();
+        VoxelCollider collider = colliderBuilder.build(grid, spec, geomHash);
+        long colEnd = System.nanoTime();
+        lastColliderNanos = colEnd - colStart;
+        return collider;
     }
 }

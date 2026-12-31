@@ -11,10 +11,11 @@ public final class VoxelFrame {
     private static final VoxelTile[] EMPTY_TILES = new VoxelTile[0];
 
     public static final VoxelFrame EMPTY =
-            new VoxelFrame(GridSpec.SUB_16, 0L, EMPTY_TILES, EMPTY_TILES, VoxelBounds.EMPTY, 0);
+            new VoxelFrame(GridSpec.SUB_16, 0L, 0L, EMPTY_TILES, EMPTY_TILES, VoxelBounds.EMPTY, 0);
 
     private final GridSpec spec;
     private final long occupancyHash;
+    private final long geometryHash;
     private final VoxelTile[] tiles;
     private final VoxelTile[] shadowTiles;
     private final int totalQuadCount;
@@ -29,8 +30,20 @@ public final class VoxelFrame {
             VoxelTile[] shadowTiles,
             VoxelBounds bounds,
             int occupiedVoxelCount) {
+        this(spec, occupancyHash, occupancyHash, tiles, shadowTiles, bounds, occupiedVoxelCount);
+    }
+
+    public VoxelFrame(
+            GridSpec spec,
+            long occupancyHash,
+            long geometryHash,
+            VoxelTile[] tiles,
+            VoxelTile[] shadowTiles,
+            VoxelBounds bounds,
+            int occupiedVoxelCount) {
         this.spec = Objects.requireNonNull(spec, "spec");
         this.occupancyHash = occupancyHash;
+        this.geometryHash = geometryHash;
         this.bounds = Objects.requireNonNull(bounds, "bounds");
         if (occupiedVoxelCount < 0) {
             throw new IllegalArgumentException("occupiedVoxelCount must be non-negative: " + occupiedVoxelCount);
@@ -71,6 +84,13 @@ public final class VoxelFrame {
 
     public long occupancyHash() {
         return occupancyHash;
+    }
+
+    /**
+     * Returns the 64-bit hash of pure voxel occupancy geometry, independent of color and emissive flags.
+     */
+    public long geometryHash() {
+        return geometryHash;
     }
 
     public int tileCount() {

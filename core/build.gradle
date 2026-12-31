@@ -53,6 +53,14 @@ tasks.named('test', Test) {
     if (benchOut != null) {
         systemProperty 'cubic.benchOut', benchOut
     }
+    def v11BenchOut = System.getProperty('cubic.v11BenchOut')
+    if (v11BenchOut != null) {
+        systemProperty 'cubic.v11BenchOut', v11BenchOut
+    }
+    def writeClothGolden = System.getProperty('cubic.writeClothGolden')
+    if (writeClothGolden != null) {
+        systemProperty 'cubic.writeClothGolden', writeClothGolden
+    }
 }
 
 publishing {

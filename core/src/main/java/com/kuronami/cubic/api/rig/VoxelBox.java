@@ -8,6 +8,8 @@ import java.util.Objects;
  * {@code [ox, ox + sx] x [oy, oy + sy] x [oz, oz + sz]}.
  */
 public final class VoxelBox {
+    private static final VoxelTexture TRANSPARENT_FALLBACK = VoxelTexture.of(1, 1, new int[] {0});
+
     private final double ox;
     private final double oy;
     private final double oz;
@@ -16,6 +18,7 @@ public final class VoxelBox {
     private final double sz;
     private final VoxelTexture sideTex;
     private final VoxelTexture topTex;
+    private final BoxUvLayout uvLayout;
     private final boolean detectEmissive;
 
     public VoxelBox(
@@ -27,6 +30,42 @@ public final class VoxelBox {
             double sz,
             VoxelTexture sideTex,
             VoxelTexture topTex,
+            boolean detectEmissive) {
+        this(
+                ox, oy, oz, sx, sy, sz,
+                Objects.requireNonNull(sideTex, "sideTex"),
+                Objects.requireNonNull(topTex, "topTex"),
+                BoxUvLayout.ofSideTop(sideTex, topTex),
+                detectEmissive);
+    }
+
+    public VoxelBox(
+            double ox,
+            double oy,
+            double oz,
+            double sx,
+            double sy,
+            double sz,
+            BoxUvLayout uvLayout,
+            boolean detectEmissive) {
+        this(
+                ox, oy, oz, sx, sy, sz,
+                resolveSideFallback(Objects.requireNonNull(uvLayout, "uvLayout")),
+                resolveTopFallback(uvLayout),
+                uvLayout,
+                detectEmissive);
+    }
+
+    private VoxelBox(
+            double ox,
+            double oy,
+            double oz,
+            double sx,
+            double sy,
+            double sz,
+            VoxelTexture sideTex,
+            VoxelTexture topTex,
+            BoxUvLayout uvLayout,
             boolean detectEmissive) {
         if (!Double.isFinite(ox) || !Double.isFinite(oy) || !Double.isFinite(oz)) {
             throw new IllegalArgumentException("Box origin must be finite");
@@ -43,9 +82,26 @@ public final class VoxelBox {
         this.sx = sx;
         this.sy = sy;
         this.sz = sz;
-        this.sideTex = Objects.requireNonNull(sideTex, "sideTex");
-        this.topTex = Objects.requireNonNull(topTex, "topTex");
+        this.sideTex = sideTex;
+        this.topTex = topTex;
+        this.uvLayout = uvLayout;
         this.detectEmissive = detectEmissive;
+    }
+
+    private static VoxelTexture resolveSideFallback(BoxUvLayout layout) {
+        if (layout.posZ().visible()) return layout.posZ().texture();
+        if (layout.negZ().visible()) return layout.negZ().texture();
+        if (layout.posX().visible()) return layout.posX().texture();
+        if (layout.negX().visible()) return layout.negX().texture();
+        if (layout.posY().visible()) return layout.posY().texture();
+        if (layout.negY().visible()) return layout.negY().texture();
+        return TRANSPARENT_FALLBACK;
+    }
+
+    private static VoxelTexture resolveTopFallback(BoxUvLayout layout) {
+        if (layout.posY().visible()) return layout.posY().texture();
+        if (layout.negY().visible()) return layout.negY().texture();
+        return resolveSideFallback(layout);
     }
 
     public static VoxelBox of(
@@ -59,6 +115,18 @@ public final class VoxelBox {
             VoxelTexture topTex,
             boolean detectEmissive) {
         return new VoxelBox(ox, oy, oz, sx, sy, sz, sideTex, topTex, detectEmissive);
+    }
+
+    public static VoxelBox of(
+            double ox,
+            double oy,
+            double oz,
+            double sx,
+            double sy,
+            double sz,
+            BoxUvLayout uvLayout,
+            boolean detectEmissive) {
+        return new VoxelBox(ox, oy, oz, sx, sy, sz, uvLayout, detectEmissive);
     }
 
     public static VoxelBox solid(double ox, double oy, double oz, double sx, double sy, double sz, int rgb) {
@@ -115,6 +183,13 @@ public final class VoxelBox {
         return topTex;
     }
 
+    /**
+     * Returns the 6-face UV layout for this box.
+     */
+    public BoxUvLayout uvLayout() {
+        return uvLayout;
+    }
+
     public boolean detectEmissive() {
         return detectEmissive;
     }
@@ -134,8 +209,7 @@ public final class VoxelBox {
                 && Double.compare(sy, other.sy) == 0
                 && Double.compare(sz, other.sz) == 0
                 && detectEmissive == other.detectEmissive
-                && sideTex.equals(other.sideTex)
-                && topTex.equals(other.topTex);
+                && uvLayout.equals(other.uvLayout);
     }
 
     @Override
@@ -146,8 +220,7 @@ public final class VoxelBox {
         h = 31 * h + Double.hashCode(sx);
         h = 31 * h + Double.hashCode(sy);
         h = 31 * h + Double.hashCode(sz);
-        h = 31 * h + sideTex.hashCode();
-        h = 31 * h + topTex.hashCode();
+        h = 31 * h + uvLayout.hashCode();
         h = 31 * h + Boolean.hashCode(detectEmissive);
         return h;
     }

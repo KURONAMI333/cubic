@@ -3,12 +3,14 @@ package com.kuronami.cubic;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.kuronami.cubic.api.rig.FrameCache;
 import com.kuronami.cubic.api.rig.GridBaker;
 import com.kuronami.cubic.internal.GridVoxelWriter;
 import com.kuronami.cubic.internal.RigRasterizer;
 import com.kuronami.cubic.internal.SparseTiledGrid;
 import com.kuronami.cubic.internal.TilePool;
 import com.kuronami.cubic.internal.TiledVoxelMesher;
+import com.kuronami.cubic.internal.collision.VoxelColliderBuilder;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -113,11 +115,54 @@ final class CorePurityTest {
     }
 
     @Test
+    void deterministicGeometryClassesUseStrictMathInsteadOfMathTranscendentals() throws IOException {
+        Path mainJava = resolveCoreMainJava();
+        String[] deterministicRelPaths = {
+            "com/kuronami/cubic/api/rig/RigPose.java",
+            "com/kuronami/cubic/internal/RigRasterizer.java",
+            "com/kuronami/cubic/api/collision/CatenaryCurve.java",
+            "com/kuronami/cubic/api/collision/EntityCollisionHelper.java",
+            "com/kuronami/cubic/api/collision/VoxelCollider.java"
+        };
+        String[] bannedMathCalls = {
+            "Math.sin(",
+            "Math.cos(",
+            "Math.tan(",
+            "Math.sqrt(",
+            "Math.atan2(",
+            "Math.hypot(",
+            "Math.pow(",
+            "Math.sinh(",
+            "Math.cosh(",
+            "Math.tanh(",
+            "Math.cbrt("
+        };
+        for (String rel : deterministicRelPaths) {
+            Path file = mainJava.resolve(rel);
+            assertTrue(Files.isRegularFile(file), "Missing deterministic source: " + rel);
+            String content = Files.readString(file, StandardCharsets.UTF_8);
+            for (String call : bannedMathCalls) {
+                // Ensure every match is preceded by "Strict", not bare "Math."
+                int idx = content.indexOf(call);
+                while (idx >= 0) {
+                    boolean isStrict = idx >= 6 && content.regionMatches(idx - 6, "Strict", 0, 6);
+                    assertTrue(
+                            isStrict,
+                            "Non-StrictMath call '" + call + "' found in " + rel + " at offset " + idx);
+                    idx = content.indexOf(call, idx + call.length());
+                }
+            }
+        }
+    }
+
+    @Test
     void gridBakerAndTilePoolHaveZeroStaticNonFinalFields() {
         assertZeroStaticNonFinalFields(GridBaker.class);
+        assertZeroStaticNonFinalFields(FrameCache.class);
         assertZeroStaticNonFinalFields(TilePool.class);
         assertZeroStaticNonFinalFields(SparseTiledGrid.class);
         assertZeroStaticNonFinalFields(TiledVoxelMesher.class);
+        assertZeroStaticNonFinalFields(VoxelColliderBuilder.class);
         assertZeroStaticNonFinalFields(RigRasterizer.class);
         assertZeroStaticNonFinalFields(GridVoxelWriter.class);
     }

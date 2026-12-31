@@ -164,6 +164,19 @@ public final class VoxelRigDef {
             return addBox(part, new VoxelBox(ox, oy, oz, sx, sy, sz, sideTex, topTex, detectEmissive));
         }
 
+        public Builder addBox(
+                String part,
+                double ox,
+                double oy,
+                double oz,
+                double sx,
+                double sy,
+                double sz,
+                BoxUvLayout uvLayout,
+                boolean detectEmissive) {
+            return addBox(part, new VoxelBox(ox, oy, oz, sx, sy, sz, uvLayout, detectEmissive));
+        }
+
         public Builder addSolidBox(
                 String part, double ox, double oy, double oz, double sx, double sy, double sz, int rgb) {
             return addBox(part, VoxelBox.solid(ox, oy, oz, sx, sy, sz, rgb, false));

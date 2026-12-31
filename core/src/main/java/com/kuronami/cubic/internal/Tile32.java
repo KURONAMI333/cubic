@@ -126,6 +126,26 @@ public final class Tile32 {
         return cells[(ly << 10) | (lz << 5) | lx] != 0;
     }
 
+    public int tileX() {
+        return tileX;
+    }
+
+    public int tileY() {
+        return tileY;
+    }
+
+    public int tileZ() {
+        return tileZ;
+    }
+
+    public int occupiedCount() {
+        return occupiedCount;
+    }
+
+    public long[] occupancyBits() {
+        return occupancyBits;
+    }
+
     public void ensureBounds() {
         if (!boundsDirty || occupiedCount == 0) {
             return;

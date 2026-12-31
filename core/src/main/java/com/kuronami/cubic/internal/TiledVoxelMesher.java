@@ -24,6 +24,11 @@ public final class TiledVoxelMesher {
     private final ArrayList<VoxelTile> outShadowTiles = new ArrayList<>();
 
     public VoxelFrame mesh(SparseTiledGrid grid, GridSpec spec, long occupancyHash, boolean buildShadow) {
+        return mesh(grid, spec, occupancyHash, grid.computeGeometryHash(spec), buildShadow);
+    }
+
+    public VoxelFrame mesh(
+            SparseTiledGrid grid, GridSpec spec, long occupancyHash, long geometryHash, boolean buildShadow) {
         if (grid.isEmpty()) {
             return VoxelFrame.EMPTY;
         }
@@ -51,7 +56,7 @@ public final class TiledVoxelMesher {
                 ? EMPTY_TILES
                 : outShadowTiles.toArray(new VoxelTile[0]);
 
-        return new VoxelFrame(spec, occupancyHash, colorArr, shadowArr, bounds, grid.occupiedVoxelCount());
+        return new VoxelFrame(spec, occupancyHash, geometryHash, colorArr, shadowArr, bounds, grid.occupiedVoxelCount());
     }
 
     private void meshTile(SparseTiledGrid grid, Tile32 tile, double cellSize, boolean buildShadow) {

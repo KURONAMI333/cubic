@@ -1,7 +1,11 @@
 package com.kuronami.cubic.api.motion;
 
+import java.util.Arrays;
+
 /**
- * Generic W x H Verlet + sqrt-free Pade PBD cloth simulator.
+ * Generic W x H Verlet + sqrt-free Pade PBD cloth simulator with arbitrary vertex pin masks,
+ * Long Range Attachment (LRA) tether constraints for multi-point pinned sheets/tarps/curtains,
+ * and full v1.0.0 backward compatibility for top-row pinned strips.
  */
 public final class ClothSim {
     private static final double STRUCTURAL_X_STIFFNESS = 0.95;
@@ -9,6 +13,7 @@ public final class ClothSim {
     private static final double SHEAR_STIFFNESS = 0.55;
     private static final double BEND_STIFFNESS = 0.35;
     private static final double TETHER_SLACK = 1.04;
+    private static final int MAX_LRA_PINS_PER_PARTICLE = 8;
 
     private final ClothConfig config;
     private final int cols;
@@ -18,6 +23,8 @@ public final class ClothSim {
     private final double[] pos;
     private final double[] prev;
     private final double[] stable;
+    private final double[] restPos;
+    private final boolean[] pinned;
 
     private final double restDx;
     private final double restDy;
@@ -28,6 +35,14 @@ public final class ClothSim {
 
     private boolean initialized;
     private boolean stableChanged;
+    private boolean topRowOnlyPinned;
+    private int pinnedCount;
+
+    // LRA cache for arbitrary pin layouts
+    private boolean lraDirty = true;
+    private int[] lraPinParticles = new int[0];
+    private double[] lraMaxLenSq = new double[0];
+    private int lraStride;
 
     public ClothSim(ClothConfig config) {
         if (config == null) {
@@ -41,6 +56,8 @@ public final class ClothSim {
         this.pos = new double[particleCount * 3];
         this.prev = new double[particleCount * 3];
         this.stable = new double[particleCount * 3];
+        this.restPos = new double[particleCount * 3];
+        this.pinned = new boolean[particleCount];
 
         this.restDx = config.width() / (cols - 1);
         this.restDy = config.height() / (rows - 1);
@@ -57,7 +74,8 @@ public final class ClothSim {
     }
 
     /**
-     * Initializes a vertical strip with row 0 pinned along {@code (rightX, 0, rightZ)} centered at {@code (centerX, topY, centerZ)}.
+     * Initializes a vertical strip with row 0 pinned along {@code (rightX, 0, rightZ)} centered at
+     * {@code (centerX, topY, centerZ)}.
      */
     public void initPinnedStrip(double centerX, double topY, double centerZ, double rightX, double rightZ) {
         double rLen = Math.hypot(rightX, rightZ);
@@ -65,12 +83,56 @@ public final class ClothSim {
         double rz = rLen > 1e-9 ? rightZ / rLen : 0.0;
         double width = config.width();
 
+        Arrays.fill(pinned, false);
         for (int r = 0; r < rows; r++) {
             double y = topY - r * restDy;
             for (int c = 0; c < cols; c++) {
                 double u = ((double) c / (cols - 1)) - 0.5;
                 double x = centerX + rx * (u * width);
                 double z = centerZ + rz * (u * width);
+                int p = r * cols + c;
+                int idx = p * 3;
+                pos[idx] = x;
+                pos[idx + 1] = y;
+                pos[idx + 2] = z;
+                prev[idx] = x;
+                prev[idx + 1] = y;
+                prev[idx + 2] = z;
+                stable[idx] = x;
+                stable[idx + 1] = y;
+                stable[idx + 2] = z;
+                restPos[idx] = x;
+                restPos[idx + 1] = y;
+                restPos[idx + 2] = z;
+                if (r == 0) {
+                    pinned[p] = true;
+                }
+            }
+        }
+        this.pinnedCount = cols;
+        this.topRowOnlyPinned = true;
+        this.lraDirty = true;
+        this.initialized = true;
+        this.stableChanged = true;
+    }
+
+    /**
+     * Initializes a general planar sheet spanned by {@code origin + u * (ux, uy, uz) + v * (vx, vy, vz)}
+     * for {@code u, v in [0, 1]} with no vertices pinned initially. Follow with {@link #setPin} to
+     * pin arbitrary corners, edges, or interior vertices.
+     */
+    public void initSheet(
+            double originX, double originY, double originZ,
+            double ux, double uy, double uz,
+            double vx, double vy, double vz) {
+        Arrays.fill(pinned, false);
+        for (int r = 0; r < rows; r++) {
+            double fv = (double) r / (rows - 1);
+            for (int c = 0; c < cols; c++) {
+                double fu = (double) c / (cols - 1);
+                double x = originX + ux * fu + vx * fv;
+                double y = originY + uy * fu + vy * fv;
+                double z = originZ + uz * fu + vz * fv;
                 int idx = (r * cols + c) * 3;
                 pos[idx] = x;
                 pos[idx + 1] = y;
@@ -81,10 +143,105 @@ public final class ClothSim {
                 stable[idx] = x;
                 stable[idx + 1] = y;
                 stable[idx + 2] = z;
+                restPos[idx] = x;
+                restPos[idx + 1] = y;
+                restPos[idx + 2] = z;
             }
         }
+        this.pinnedCount = 0;
+        this.topRowOnlyPinned = false;
+        this.lraDirty = true;
         this.initialized = true;
         this.stableChanged = true;
+    }
+
+    /**
+     * Initializes a bilinear sheet spanning four corner positions and automatically pins all four
+     * corners {@code (0,0)}, {@code (cols-1,0)}, {@code (0,rows-1)}, {@code (cols-1,rows-1)}.
+     */
+    public void initFourCornerTarp(
+            double x00, double y00, double z00,
+            double x10, double y10, double z10,
+            double x01, double y01, double z01,
+            double x11, double y11, double z11) {
+        Arrays.fill(pinned, false);
+        for (int r = 0; r < rows; r++) {
+            double fv = (double) r / (rows - 1);
+            double oneMinusV = 1.0 - fv;
+            double lx0 = x00 * oneMinusV + x01 * fv;
+            double ly0 = y00 * oneMinusV + y01 * fv;
+            double lz0 = z00 * oneMinusV + z01 * fv;
+            double lx1 = x10 * oneMinusV + x11 * fv;
+            double ly1 = y10 * oneMinusV + y11 * fv;
+            double lz1 = z10 * oneMinusV + z11 * fv;
+            for (int c = 0; c < cols; c++) {
+                double fu = (double) c / (cols - 1);
+                double oneMinusU = 1.0 - fu;
+                double x = lx0 * oneMinusU + lx1 * fu;
+                double y = ly0 * oneMinusU + ly1 * fu;
+                double z = lz0 * oneMinusU + lz1 * fu;
+                int idx = (r * cols + c) * 3;
+                pos[idx] = x;
+                pos[idx + 1] = y;
+                pos[idx + 2] = z;
+                prev[idx] = x;
+                prev[idx + 1] = y;
+                prev[idx + 2] = z;
+                stable[idx] = x;
+                stable[idx + 1] = y;
+                stable[idx + 2] = z;
+                restPos[idx] = x;
+                restPos[idx + 1] = y;
+                restPos[idx + 2] = z;
+            }
+        }
+        pinned[0] = true;
+        pinned[cols - 1] = true;
+        pinned[(rows - 1) * cols] = true;
+        pinned[(rows - 1) * cols + (cols - 1)] = true;
+        refreshPinState();
+        this.initialized = true;
+        this.stableChanged = true;
+    }
+
+    /**
+     * Pins or unpins an arbitrary cloth vertex {@code (col, row)}.
+     */
+    public void setPin(int col, int row, boolean isPinned) {
+        int p = checkParticleSlot(col, row);
+        if (pinned[p] != isPinned) {
+            pinned[p] = isPinned;
+            refreshPinState();
+        }
+    }
+
+    /**
+     * Pins (if not already pinned) and moves vertex {@code (col, row)} to {@code (x, y, z)}.
+     */
+    public void movePin(int col, int row, double x, double y, double z) {
+        int p = checkParticleSlot(col, row);
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            return;
+        }
+        if (!pinned[p]) {
+            pinned[p] = true;
+            refreshPinState();
+        }
+        int idx = p * 3;
+        pos[idx] = x;
+        pos[idx + 1] = y;
+        pos[idx + 2] = z;
+        prev[idx] = x;
+        prev[idx + 1] = y;
+        prev[idx + 2] = z;
+    }
+
+    public boolean isPinned(int col, int row) {
+        return pinned[checkParticleSlot(col, row)];
+    }
+
+    public int pinnedCount() {
+        return pinnedCount;
     }
 
     /**
@@ -201,12 +358,14 @@ public final class ClothSim {
 
         recoverNonFiniteParticles();
 
-        // Pin row 0 previous position to current position.
-        for (int c = 0; c < cols; c++) {
-            int idx = c * 3;
-            prev[idx] = pos[idx];
-            prev[idx + 1] = pos[idx + 1];
-            prev[idx + 2] = pos[idx + 2];
+        // Sync pinned particles' previous positions to current positions.
+        for (int p = 0; p < particleCount; p++) {
+            if (pinned[p]) {
+                int idx = p * 3;
+                prev[idx] = pos[idx];
+                prev[idx + 1] = pos[idx + 1];
+                prev[idx + 2] = pos[idx + 2];
+            }
         }
 
         double dragN = config.dragNormal();
@@ -214,9 +373,13 @@ public final class ClothSim {
         double gravity = config.gravity();
         double invDt = 1.0 / dt;
 
-        for (int r = 1; r < rows; r++) {
+        for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
-                int idx = (r * cols + c) * 3;
+                int p = r * cols + c;
+                if (pinned[p]) {
+                    continue;
+                }
+                int idx = p * 3;
                 double px = pos[idx];
                 double py = pos[idx + 1];
                 double pz = pos[idx + 2];
@@ -308,11 +471,19 @@ public final class ClothSim {
             }
         }
 
+        if (!topRowOnlyPinned && lraDirty) {
+            rebuildLraTable();
+        }
+
         int iterations = config.pbdIterations();
         for (int iter = 0; iter < iterations; iter++) {
             solveStructuralAndShear();
             solveBend();
-            solveVerticalTether();
+            if (topRowOnlyPinned) {
+                solveVerticalTether();
+            } else if (pinnedCount > 0) {
+                solveLongRangeAttachment();
+            }
             applyColliders(step);
             if (hasBackPlane) {
                 applyBackPlane(backPx, backPy, backPz, backNx, backNy, backNz, backOffset);
@@ -345,25 +516,41 @@ public final class ClothSim {
         double restDiagSq = restDiag * restDiag;
 
         for (int r = 0; r < rows; r++) {
+            int rowOff = r * cols;
+            int nextRowOff = (r + 1) * cols;
             for (int c = 0; c < cols; c++) {
-                int idxA = (r * cols + c) * 3;
-                double invMassA = r == 0 ? 0.0 : 1.0;
+                int pA = rowOff + c;
+                int idxA = pA * 3;
+                double invMassA = pinned[pA] ? 0.0 : 1.0;
 
-                if (c + 1 < cols && r > 0) {
-                    int idxB = (r * cols + c + 1) * 3;
-                    solveDistancePade(idxA, idxB, restDxSq, invMassA, 1.0, STRUCTURAL_X_STIFFNESS);
+                if (c + 1 < cols) {
+                    int pRight = pA + 1;
+                    double invMassRight = pinned[pRight] ? 0.0 : 1.0;
+                    if (invMassA + invMassRight > 0.0) {
+                        solveDistancePade(idxA, pRight * 3, restDxSq, invMassA, invMassRight, STRUCTURAL_X_STIFFNESS);
+                    }
                 }
                 if (r + 1 < rows) {
-                    int idxB = ((r + 1) * cols + c) * 3;
-                    solveDistancePade(idxA, idxB, restDySq, invMassA, 1.0, STRUCTURAL_Y_STIFFNESS);
+                    int pDown = nextRowOff + c;
+                    double invMassDown = pinned[pDown] ? 0.0 : 1.0;
+                    if (invMassA + invMassDown > 0.0) {
+                        solveDistancePade(idxA, pDown * 3, restDySq, invMassA, invMassDown, STRUCTURAL_Y_STIFFNESS);
+                    }
                 }
                 if (c + 1 < cols && r + 1 < rows) {
-                    int idxDiag1 = ((r + 1) * cols + c + 1) * 3;
-                    solveDistancePade(idxA, idxDiag1, restDiagSq, invMassA, 1.0, SHEAR_STIFFNESS);
+                    int pDiag1 = nextRowOff + c + 1;
+                    double invMassDiag1 = pinned[pDiag1] ? 0.0 : 1.0;
+                    if (invMassA + invMassDiag1 > 0.0) {
+                        solveDistancePade(idxA, pDiag1 * 3, restDiagSq, invMassA, invMassDiag1, SHEAR_STIFFNESS);
+                    }
 
-                    int idxTopRight = (r * cols + c + 1) * 3;
-                    int idxBotLeft = ((r + 1) * cols + c) * 3;
-                    solveDistancePade(idxTopRight, idxBotLeft, restDiagSq, invMassA, 1.0, SHEAR_STIFFNESS);
+                    int pTopRight = pA + 1;
+                    int pBotLeft = nextRowOff + c;
+                    double invMassTR = pinned[pTopRight] ? 0.0 : 1.0;
+                    double invMassBL = pinned[pBotLeft] ? 0.0 : 1.0;
+                    if (invMassTR + invMassBL > 0.0) {
+                        solveDistancePade(pTopRight * 3, pBotLeft * 3, restDiagSq, invMassTR, invMassBL, SHEAR_STIFFNESS);
+                    }
                 }
             }
         }
@@ -374,16 +561,24 @@ public final class ClothSim {
         double restBendYSq = restBendY * restBendY;
 
         for (int r = 0; r < rows; r++) {
-            double invMassA = r == 0 ? 0.0 : 1.0;
+            int rowOff = r * cols;
             for (int c = 0; c < cols; c++) {
-                int idxA = (r * cols + c) * 3;
-                if (c + 2 < cols && r > 0) {
-                    int idxB = (r * cols + c + 2) * 3;
-                    solveDistancePade(idxA, idxB, restBendXSq, invMassA, 1.0, BEND_STIFFNESS);
+                int pA = rowOff + c;
+                int idxA = pA * 3;
+                double invMassA = pinned[pA] ? 0.0 : 1.0;
+                if (c + 2 < cols) {
+                    int pRight2 = pA + 2;
+                    double invMassB = pinned[pRight2] ? 0.0 : 1.0;
+                    if (invMassA + invMassB > 0.0) {
+                        solveDistancePade(idxA, pRight2 * 3, restBendXSq, invMassA, invMassB, BEND_STIFFNESS);
+                    }
                 }
                 if (r + 2 < rows) {
-                    int idxB = ((r + 2) * cols + c) * 3;
-                    solveDistancePade(idxA, idxB, restBendYSq, invMassA, 1.0, BEND_STIFFNESS);
+                    int pDown2 = (r + 2) * cols + c;
+                    double invMassB = pinned[pDown2] ? 0.0 : 1.0;
+                    if (invMassA + invMassB > 0.0) {
+                        solveDistancePade(idxA, pDown2 * 3, restBendYSq, invMassA, invMassB, BEND_STIFFNESS);
+                    }
                 }
             }
         }
@@ -411,6 +606,133 @@ public final class ClothSim {
                 }
             }
         }
+    }
+
+    /**
+     * Long Range Attachment (LRA) constraint for arbitrary pin layouts: bounds every free particle's
+     * distance to its tracked pinned vertices by their initial geodesic rest distance * TETHER_SLACK.
+     */
+    private void solveLongRangeAttachment() {
+        int stride = lraStride;
+        if (stride <= 0) {
+            return;
+        }
+        for (int p = 0; p < particleCount; p++) {
+            if (pinned[p]) {
+                continue;
+            }
+            int idxP = p * 3;
+            int base = p * stride;
+            for (int k = 0; k < stride; k++) {
+                int pinP = lraPinParticles[base + k];
+                if (pinP < 0) {
+                    break;
+                }
+                double maxLenSq = lraMaxLenSq[base + k];
+                int idxPin = pinP * 3;
+                double dx = pos[idxP] - pos[idxPin];
+                double dy = pos[idxP + 1] - pos[idxPin + 1];
+                double dz = pos[idxP + 2] - pos[idxPin + 2];
+                double distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq > maxLenSq && distSq > 1e-12) {
+                    double maxLen = Math.sqrt(maxLenSq);
+                    double scale = maxLen / Math.sqrt(distSq);
+                    pos[idxP] = pos[idxPin] + dx * scale;
+                    pos[idxP + 1] = pos[idxPin + 1] + dy * scale;
+                    pos[idxP + 2] = pos[idxPin + 2] + dz * scale;
+                }
+            }
+        }
+    }
+
+    private void rebuildLraTable() {
+        lraDirty = false;
+        if (pinnedCount == 0) {
+            lraStride = 0;
+            return;
+        }
+        int[] allPins = new int[pinnedCount];
+        int pi = 0;
+        for (int p = 0; p < particleCount; p++) {
+            if (pinned[p]) {
+                allPins[pi++] = p;
+            }
+        }
+
+        int stride = Math.min(pinnedCount, MAX_LRA_PINS_PER_PARTICLE);
+        lraStride = stride;
+        int total = particleCount * stride;
+        if (lraPinParticles.length < total) {
+            lraPinParticles = new int[total];
+            lraMaxLenSq = new double[total];
+        }
+        Arrays.fill(lraPinParticles, 0, total, -1);
+
+        double[] dists = new double[pinnedCount];
+        int[] order = new int[pinnedCount];
+
+        for (int p = 0; p < particleCount; p++) {
+            if (pinned[p]) {
+                continue;
+            }
+            int pr = p / cols;
+            int pc = p % cols;
+            for (int k = 0; k < pinnedCount; k++) {
+                int pinP = allPins[k];
+                int qr = pinP / cols;
+                int qc = pinP % cols;
+                double geoDist = Math.hypot((pc - qc) * restDx, (pr - qr) * restDy);
+                // Also respect actual initial rest distance if sheet was stretched on init
+                int idxP = p * 3;
+                int idxPin = pinP * 3;
+                double initDist = Math.sqrt(
+                        (restPos[idxP] - restPos[idxPin]) * (restPos[idxP] - restPos[idxPin])
+                        + (restPos[idxP + 1] - restPos[idxPin + 1]) * (restPos[idxP + 1] - restPos[idxPin + 1])
+                        + (restPos[idxP + 2] - restPos[idxPin + 2]) * (restPos[idxP + 2] - restPos[idxPin + 2]));
+                dists[k] = Math.max(geoDist, initDist);
+                order[k] = k;
+            }
+
+            // Partial selection sort for closest stride pins (when pinnedCount <= stride, takes all pins).
+            for (int s = 0; s < stride; s++) {
+                int best = s;
+                for (int j = s + 1; j < pinnedCount; j++) {
+                    if (dists[order[j]] < dists[order[best]]) {
+                        best = j;
+                    }
+                }
+                int tmp = order[s];
+                order[s] = order[best];
+                order[best] = tmp;
+
+                int chosen = order[s];
+                double maxLen = Math.max(1e-4, dists[chosen] * TETHER_SLACK);
+                lraPinParticles[p * stride + s] = allPins[chosen];
+                lraMaxLenSq[p * stride + s] = maxLen * maxLen;
+            }
+        }
+    }
+
+    private void refreshPinState() {
+        int count = 0;
+        boolean onlyTopRow = true;
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                boolean isP = pinned[r * cols + c];
+                if (isP) {
+                    count++;
+                }
+                if (r == 0 && !isP) {
+                    onlyTopRow = false;
+                }
+                if (r > 0 && isP) {
+                    onlyTopRow = false;
+                }
+            }
+        }
+        this.pinnedCount = count;
+        this.topRowOnlyPinned = onlyTopRow && count == cols;
+        this.lraDirty = true;
     }
 
     private void solveDistancePade(
@@ -462,9 +784,13 @@ public final class ClothSim {
         double cylR = step.cylinderRadius;
         double cylRSq = cylR * cylR;
 
-        for (int r = 1; r < rows; r++) {
+        for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
-                int idx = (r * cols + c) * 3;
+                int p = r * cols + c;
+                if (pinned[p]) {
+                    continue;
+                }
+                int idx = p * 3;
                 double px = pos[idx];
                 double py = pos[idx + 1];
                 double pz = pos[idx + 2];
@@ -554,9 +880,13 @@ public final class ClothSim {
         double bnz,
         double minDist
     ) {
-        for (int r = 1; r < rows; r++) {
+        for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
-                int idx = (r * cols + c) * 3;
+                int p = r * cols + c;
+                if (pinned[p]) {
+                    continue;
+                }
+                int idx = p * 3;
                 double dist = (pos[idx] - bpx) * bnx
                     + (pos[idx + 1] - bpy) * bny
                     + (pos[idx + 2] - bpz) * bnz;
@@ -573,13 +903,29 @@ public final class ClothSim {
     private void recoverNonFiniteParticles() {
         for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
-                int idx = (r * cols + c) * 3;
+                int p = r * cols + c;
+                int idx = p * 3;
                 if (!Double.isFinite(pos[idx]) || !Double.isFinite(pos[idx + 1]) || !Double.isFinite(pos[idx + 2])
                     || !Double.isFinite(prev[idx]) || !Double.isFinite(prev[idx + 1]) || !Double.isFinite(prev[idx + 2])) {
-                    int topIdx = c * 3;
-                    double rx = Double.isFinite(pos[topIdx]) ? pos[topIdx] : stable[idx];
-                    double ry = Double.isFinite(pos[topIdx + 1]) ? pos[topIdx + 1] - r * restDy : stable[idx + 1];
-                    double rz = Double.isFinite(pos[topIdx + 2]) ? pos[topIdx + 2] : stable[idx + 2];
+                    double rx;
+                    double ry;
+                    double rz;
+                    if (topRowOnlyPinned) {
+                        int topIdx = c * 3;
+                        rx = Double.isFinite(pos[topIdx]) ? pos[topIdx] : stable[idx];
+                        ry = Double.isFinite(pos[topIdx + 1]) ? pos[topIdx + 1] - r * restDy : stable[idx + 1];
+                        rz = Double.isFinite(pos[topIdx + 2]) ? pos[topIdx + 2] : stable[idx + 2];
+                    } else if (Double.isFinite(stable[idx])
+                            && Double.isFinite(stable[idx + 1])
+                            && Double.isFinite(stable[idx + 2])) {
+                        rx = stable[idx];
+                        ry = stable[idx + 1];
+                        rz = stable[idx + 2];
+                    } else {
+                        rx = restPos[idx];
+                        ry = restPos[idx + 1];
+                        rz = restPos[idx + 2];
+                    }
                     pos[idx] = rx;
                     pos[idx + 1] = ry;
                     pos[idx + 2] = rz;
@@ -648,17 +994,26 @@ public final class ClothSim {
     }
 
     public void reset() {
-        java.util.Arrays.fill(pos, 0.0);
-        java.util.Arrays.fill(prev, 0.0);
-        java.util.Arrays.fill(stable, 0.0);
+        Arrays.fill(pos, 0.0);
+        Arrays.fill(prev, 0.0);
+        Arrays.fill(stable, 0.0);
+        Arrays.fill(restPos, 0.0);
+        Arrays.fill(pinned, false);
+        this.pinnedCount = 0;
+        this.topRowOnlyPinned = false;
+        this.lraDirty = true;
         this.initialized = false;
         this.stableChanged = false;
     }
 
-    private int particleIndex(int col, int row) {
+    private int checkParticleSlot(int col, int row) {
         if (col < 0 || col >= cols || row < 0 || row >= rows) {
             throw new IndexOutOfBoundsException("Particle (" + col + ", " + row + ") out of bounds");
         }
-        return (row * cols + col) * 3;
+        return row * cols + col;
+    }
+
+    private int particleIndex(int col, int row) {
+        return checkParticleSlot(col, row) * 3;
     }
 }
