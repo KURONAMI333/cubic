@@ -1,9 +1,14 @@
+<p><img src="https://media.forgecdn.net/attachments/description/1915425/description_276859bd-20dd-4e42-9cec-f829f1e8ffc9.png" alt="Cubic — Realtime world-grid-locked voxel engine for Minecraft" width="776"></p>
+
 # Cubic
 
 > **"Keep every moving voxel locked to the world grid."**
 
 Realtime grid-locked voxel animation, articulated rig rasterization, and lightweight physics library for Minecraft.
 
+<p><img src="https://media.forgecdn.net/attachments/description/1915425/description_eb5219a6-bd73-420c-939a-3f52f2ffed69.gif" alt="Standard slanted rotation compared with Cubic realtime world-grid-locked voxelization" width="776"></p>
+
+- **CurseForge**: https://www.curseforge.com/minecraft/mc-mods/cubic-lib
 - **Client-only**: Zero server gameplay impact; safe to leave installed on dedicated servers.
 - **Zero Mixins · Zero Config Files · Zero External Dependencies**: NeoForge and Forge require no extra libraries; Fabric requires only standard Fabric API (no Forge Config API Port).
 - **MIT License**: Free to depend on in both open-source and proprietary mods and modpacks.
