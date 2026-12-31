@@ -1,43 +1,41 @@
-<p><img src="https://media.forgecdn.net/attachments/description/1915425/description_276859bd-20dd-4e42-9cec-f829f1e8ffc9.png" alt="Cubic — Realtime world-grid-locked voxel engine for Minecraft" width="776"></p>
+<p><img src="https://media.forgecdn.net/attachments/description/1915425/description_276859bd-20dd-4e42-9cec-f829f1e8ffc9.png" alt="Cubic voxel animation library banner" width="776"></p>
 
 # Cubic
 
-> **"Keep every moving voxel locked to the world grid."**
+Client-side voxel animation, articulated rig rasterization, and physics library for Minecraft. Moving parts are re-rasterized onto the world voxel grid (1/4 to 1/32 block resolution) so motion stays aligned with Minecraft's block axes.
 
-Realtime grid-locked voxel animation, articulated rig rasterization, and lightweight physics library for Minecraft.
-
-<p><img src="https://media.forgecdn.net/attachments/description/1915425/description_eb5219a6-bd73-420c-939a-3f52f2ffed69.gif" alt="Standard slanted rotation compared with Cubic realtime world-grid-locked voxelization" width="776"></p>
+<p><img src="https://media.forgecdn.net/attachments/description/1915425/description_eb5219a6-bd73-420c-939a-3f52f2ffed69.gif" alt="Comparison of standard slanted rotation and Cubic grid-locked voxelization" width="776"></p>
 
 - **CurseForge**: https://www.curseforge.com/minecraft/mc-mods/cubic-lib
-- **Client-only**: Zero server gameplay impact; safe to leave installed on dedicated servers.
-- **Zero Mixins · Zero Config Files · Zero External Dependencies**: NeoForge and Forge require no extra libraries; Fabric requires only standard Fabric API (no Forge Config API Port).
-- **MIT License**: Free to depend on in both open-source and proprietary mods and modpacks.
-- **Multi-loader / Multi-version**: Minecraft `1.21.1` (NeoForge / Fabric), `1.20.1` (Forge / Fabric), and `26.3` (NeoForge / Fabric).
+- **Client-only**: Safe to leave installed on dedicated servers (no server-side behavior).
+- **No mixins or config files**: 0 Mixins, 0 config files, no extra dependencies on NeoForge/Forge, and Fabric API only on Fabric (no Forge Config API Port).
+- **License**: MIT. Free to depend on in open-source or closed-source mods and modpacks.
+- **Targets**: Minecraft `1.21.1` (NeoForge / Fabric), `1.20.1` (Forge / Fabric), and `26.3` (NeoForge / Fabric).
 
 ## Architecture
 
-Cubic separates pure Java 17 voxel geometry/physics from thin per-version Minecraft rendering bridges:
+Cubic splits its pure Java 17 geometry/physics core from per-version Minecraft client bridges:
 
-- `com.kuronami.cubic.api.*` — Pure Java 17, zero Minecraft dependencies, SemVer 1.x guaranteed:
-  - `api.voxel`: `GridSpec` (`SUB_16`, `SUB_8`, `SUB_4`, `SUB_2`, `BLOCK_1`, `1..32` cells/block), `FillMode` (`THIN_SAFE_CENTER`, `CENTER_SAMPLE`, `CONSERVATIVE`), `VoxelColor`, `VoxelBounds`, `VoxelTexture`, immutable `32^3`-tiled `VoxelTile` & `VoxelFrame`, scoped `VoxelWriter`.
-  - `api.rig`: `VoxelBox`, hierarchical `VoxelRigDef`, rigid-only `RigPose`, caller-owned `GridBaker` (zero shared static pools, canonical occupancy-hash frame reuse, seamless neighbor-tile culling).
+- `com.kuronami.cubic.api.*` (pure Java 17, no Minecraft dependencies, SemVer 1.x):
+  - `api.voxel`: `GridSpec` (`SUB_16`, `SUB_8`, `SUB_4`, `SUB_2`, `BLOCK_1`, `1..32` cells/block), `FillMode` (`THIN_SAFE_CENTER`, `CENTER_SAMPLE`, `CONSERVATIVE`), `VoxelColor`, `VoxelBounds`, `VoxelTexture`, immutable `32^3`-tiled `VoxelTile` and `VoxelFrame`, scoped `VoxelWriter`.
+  - `api.rig`: `VoxelBox`, hierarchical `VoxelRigDef`, rigid-only `RigPose`, caller-owned `GridBaker` (no shared static pools, occupancy-hash frame reuse, cross-tile face culling).
   - `api.motion`: `MotionStep`, `ClothConfig`/`ClothSim`, `RopeConfig`/`RopeSim`, `PendulumConfig`/`PendulumSim`, `AngleHysteresis`.
   - `api.wind`: `WindSample`, read-only `WindSampler`, immutable `WorldWind`.
   - `api.lod`: `LodTier`, `DistanceBudget`.
-- `com.kuronami.cubic.client.v1.*` — Thin Minecraft client rendering bridge:
-  - `CubicRenderer`: World-grid-locked `draw(...)` and shadow-pass-only `drawShadow(...)` (taking `BlockPos origin, Vec3 cameraPos, ...` on MC 1.21.1/26.3, and additionally the camera-rotated `PoseStack worldCameraPose` on MC 1.20.1), plus explicit `drawWithPose(...)` / `emitToConsumer(...)` escape hatches for entity-attached geometry.
+- `com.kuronami.cubic.client.v1.*` (Minecraft client rendering bridge):
+  - `CubicRenderer`: World-grid-locked `draw(...)` and shadow-pass-only `drawShadow(...)` (taking `BlockPos origin, Vec3 cameraPos, ...` on MC 1.21.1/26.3, plus the camera-rotated `PoseStack worldCameraPose` on MC 1.20.1), along with `drawWithPose(...)` and `emitToConsumer(...)` for entity-attached geometry.
   - `LightSampler`: Per-tile world light sampling (`LightSampler.fromLevel(level)` with 6-neighbor fallback against opaque-block blackouts, or `LightSampler.constant(light)`).
   - `RenderOptions`: Emissive, Nether directional shading, vanilla shading toggle, and offset options.
   - `ShaderCompat`: Cached reflection bridge for Iris / Oculus shader pack and shadow-pass detection.
   - `TextureSampler`: Arbitrary `W×H` ARGB texture reader with negative caching for missing resources, `4096×4096` safety bounds, and resource-reload (`F3+T`) cache clearing (on MC 26.3, vanilla skins/capes are read from `DynamicTexture#getPixels()`, while GPU readback for custom non-`DynamicTexture` subclasses returns `null`).
 
-> **API boundary**: Depend only on `com.kuronami.cubic.api.*` and `com.kuronami.cubic.client.v1.*`. Classes under `com.kuronami.cubic.internal.*` are private and may change without notice.
+Note: Depend only on `com.kuronami.cubic.api.*` and `com.kuronami.cubic.client.v1.*`. Classes under `com.kuronami.cubic.internal.*` are private and may change without notice.
 
 ## Quickstart (Inside a BlockEntityRenderer or World Render Hook)
 
-Keep at least 1 voxel of clearance between rotating rigs and adjacent walls so rasterized cells stay cleanly separated from surrounding blocks.
+Leave at least 1 voxel of clearance between rotating rigs and adjacent walls so rasterized cells do not overlap neighboring blocks.
 
-**Recommended `GridBaker` lifecycle:** Share **one `GridBaker` per thread** (typically one shared instance on the client main thread across all rigs and block entities). Because `VoxelFrame` outputs are completely immutable and the baker clears its scratch grid between calls, sharing one baker across `N` rigs keeps scratch-tile memory equal to a single rig. Call `baker.trimPool()` on level unload to release retained scratch tiles.
+Share one `GridBaker` per thread (typically one shared instance on the client main thread across all rigs and block entities). Because `VoxelFrame` outputs are immutable and the baker clears its scratch grid between calls, sharing one baker across `N` rigs keeps scratch memory to a single rig. Call `baker.trimPool()` on level unload to release retained scratch tiles.
 
 ```java
 // 1. Define a reusable articulated rig once (block units, resolution-independent)
@@ -80,16 +78,16 @@ Cubic publishes `core` (pure Java 17) and per-loader/per-MC artifacts with `sour
 - `com.kuronami.cubic:cubic-forge-1.20.1:1.0.0` / `com.kuronami.cubic:cubic-fabric-1.20.1:1.0.0`
 - `com.kuronami.cubic:cubic-neoforge-26.3:1.0.0` / `com.kuronami.cubic:cubic-fabric-26.3:1.0.0`
 
-> **Forge 1.20.1 note:** The published `cubic-forge-1.20.1` JAR is reobfuscated to SRG mappings. In ForgeGradle / Architectury / Loom dev environments, declare it with `fg.deobf(...)` (for example, `implementation fg.deobf("com.kuronami.cubic:cubic-forge-1.20.1:1.0.0")` or `modImplementation("com.kuronami.cubic:cubic-forge-1.20.1:1.0.0")` when your toolchain remaps `modImplementation`).
+Forge 1.20.1 note: `cubic-forge-1.20.1` is reobfuscated to SRG mappings. In ForgeGradle, Architectury, or Loom dev environments, declare it with `fg.deobf(...)` (for example, `implementation fg.deobf("com.kuronami.cubic:cubic-forge-1.20.1:1.0.0")` or `modImplementation("com.kuronami.cubic:cubic-forge-1.20.1:1.0.0")` when your toolchain remaps `modImplementation`).
 
-## Powered by Cubic
+## Mods using Cubic
 
-- **Voxel Sway** — realtime 1/16 world-grid-locked foliage, banners, capes, ropes, and chains powered by Cubic.
+- [Voxel Sway](https://www.curseforge.com/minecraft/mc-mods/voxel-sway): 1/16 grid-locked physics for vanilla banners, chains, lanterns, plants, crops, cobwebs, leashes, and capes.
 
-## Issues & Contact
+## Issues and contact
 
 Bug reports and compatibility inquiries: CurseForge comments or X `@kuronami333` DM.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT License. See [LICENSE](LICENSE).
