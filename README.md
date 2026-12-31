@@ -143,7 +143,7 @@ The repository ships a zero-build MIT Blockbench plugin at [tools/blockbench-plu
 
 ### Via CurseMaven
 
-CurseForge Project ID: `1915425` (`cubic-lib`). The CurseMaven coordinates below reference the current published `1.1.0` CurseForge files; update the trailing file IDs after `1.2.0` is uploaded to CurseForge.
+CurseForge Project ID: `1915425` (`cubic-lib`).
 
 ```groovy
 repositories {
@@ -156,19 +156,19 @@ repositories {
 }
 
 dependencies {
-    // Pick the artifact matching your Minecraft version and mod loader (Cubic Lib 1.1.0):
+    // Pick the artifact matching your Minecraft version and mod loader (Cubic Lib 1.2.0):
     // MC 1.21.1 NeoForge:
-    implementation "curse.maven:cubic-lib-1915425:10773663"
+    implementation "curse.maven:cubic-lib-1915425:10776319"
     // MC 1.21.1 Fabric:
-    // modImplementation "curse.maven:cubic-lib-1915425:10773665"
+    // modImplementation "curse.maven:cubic-lib-1915425:10776320"
     // MC 1.20.1 Forge (FG / Architectury / Loom):
-    // implementation fg.deobf("curse.maven:cubic-lib-1915425:10773670")
+    // implementation fg.deobf("curse.maven:cubic-lib-1915425:10776322")
     // MC 1.20.1 Fabric:
-    // modImplementation "curse.maven:cubic-lib-1915425:10773673"
+    // modImplementation "curse.maven:cubic-lib-1915425:10776323"
     // MC 26.3 NeoForge:
-    // implementation "curse.maven:cubic-lib-1915425:10773675"
+    // implementation "curse.maven:cubic-lib-1915425:10776325"
     // MC 26.3 Fabric:
-    // modImplementation "curse.maven:cubic-lib-1915425:10773677"
+    // modImplementation "curse.maven:cubic-lib-1915425:10776326"
 }
 ```
 
