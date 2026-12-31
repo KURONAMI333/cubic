@@ -1,1 +1,1 @@
-Client-side library for animating rigs, cloth, ropes, and pendulums on Minecraft's orthogonal voxel grid.
+Voxel animation, exact voxel collision, and physics library keeping moving parts aligned with Minecraft's block grid.
