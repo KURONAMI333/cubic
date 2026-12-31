@@ -6,11 +6,14 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Immutable rigid-body pose (unit quaternion rotation and translation per part; no scale or shear).
+ * Immutable hierarchical pose specifying per-part rotation (unit quaternion and/or additive
+ * intrinsic ZYX Euler delta), local translation, and optional local scale (including zero or
+ * negative finite scales).
  */
 public final class RigPose {
-    public static final RigPose IDENTITY = new RigPose(Collections.emptyMap());
+    public static final RigPose IDENTITY = new RigPose(Collections.emptyMap(), false);
     private static final double MAX_TRANSLATION = 1_000_000.0;
+    private static final double MAX_SCALE = 1_000_000.0;
 
     private static final class PartTransform {
         final double qx;
@@ -20,8 +23,27 @@ public final class RigPose {
         final double tx;
         final double ty;
         final double tz;
+        final double erx;
+        final double ery;
+        final double erz;
+        final double sx;
+        final double sy;
+        final double sz;
 
-        PartTransform(double qx, double qy, double qz, double qw, double tx, double ty, double tz) {
+        PartTransform(
+                double qx,
+                double qy,
+                double qz,
+                double qw,
+                double tx,
+                double ty,
+                double tz,
+                double erx,
+                double ery,
+                double erz,
+                double sx,
+                double sy,
+                double sz) {
             this.qx = qx;
             this.qy = qy;
             this.qz = qz;
@@ -29,13 +51,21 @@ public final class RigPose {
             this.tx = tx;
             this.ty = ty;
             this.tz = tz;
+            this.erx = erx;
+            this.ery = ery;
+            this.erz = erz;
+            this.sx = sx;
+            this.sy = sy;
+            this.sz = sz;
         }
     }
 
     private final Map<String, PartTransform> transforms;
+    private final boolean hasNonUnitScale;
 
-    private RigPose(Map<String, PartTransform> transforms) {
+    private RigPose(Map<String, PartTransform> transforms, boolean hasNonUnitScale) {
         this.transforms = transforms;
+        this.hasNonUnitScale = hasNonUnitScale;
     }
 
     public static Builder builder() {
@@ -81,6 +111,61 @@ public final class RigPose {
         return t != null ? t.tz : 0.0;
     }
 
+    /**
+     * Additive intrinsic ZYX Euler X delta (radians) composed onto the part's rest Euler angle.
+     */
+    public double erx(String part) {
+        PartTransform t = part != null ? transforms.get(part) : null;
+        return t != null ? t.erx : 0.0;
+    }
+
+    /**
+     * Additive intrinsic ZYX Euler Y delta (radians) composed onto the part's rest Euler angle.
+     */
+    public double ery(String part) {
+        PartTransform t = part != null ? transforms.get(part) : null;
+        return t != null ? t.ery : 0.0;
+    }
+
+    /**
+     * Additive intrinsic ZYX Euler Z delta (radians) composed onto the part's rest Euler angle.
+     */
+    public double erz(String part) {
+        PartTransform t = part != null ? transforms.get(part) : null;
+        return t != null ? t.erz : 0.0;
+    }
+
+    /**
+     * Local X scale factor for {@code part}; defaults to {@code 1.0}.
+     */
+    public double sx(String part) {
+        PartTransform t = part != null ? transforms.get(part) : null;
+        return t != null ? t.sx : 1.0;
+    }
+
+    /**
+     * Local Y scale factor for {@code part}; defaults to {@code 1.0}.
+     */
+    public double sy(String part) {
+        PartTransform t = part != null ? transforms.get(part) : null;
+        return t != null ? t.sy : 1.0;
+    }
+
+    /**
+     * Local Z scale factor for {@code part}; defaults to {@code 1.0}.
+     */
+    public double sz(String part) {
+        PartTransform t = part != null ? transforms.get(part) : null;
+        return t != null ? t.sz : 1.0;
+    }
+
+    /**
+     * Returns {@code true} if any part in this pose specifies a local scale other than {@code (1, 1, 1)}.
+     */
+    public boolean hasNonUnitScale() {
+        return hasNonUnitScale;
+    }
+
     public static final class Builder {
         private static final class MutableTransform {
             double qx = 0.0;
@@ -90,6 +175,12 @@ public final class RigPose {
             double tx = 0.0;
             double ty = 0.0;
             double tz = 0.0;
+            double erx = 0.0;
+            double ery = 0.0;
+            double erz = 0.0;
+            double sx = 1.0;
+            double sy = 1.0;
+            double sz = 1.0;
 
             void composeQuat(double rx, double ry, double rz, double rw) {
                 double nw = qw * rw - qx * rx - qy * ry - qz * rz;
@@ -181,6 +272,52 @@ public final class RigPose {
             return this;
         }
 
+        /**
+         * Adds an intrinsic ZYX Euler delta (radians) to {@code part}, evaluated together with
+         * {@link VoxelRigDef#restEulerX(int)}/{@code Y}/{@code Z} as
+         * {@code Rz(restZ + erz) * Ry(restY + ery) * Rx(restX + erx)}.
+         */
+        public Builder addEulerXYZ(String part, double drx, double dry, double drz) {
+            Objects.requireNonNull(part, "part");
+            validateFinite(drx, "drx");
+            validateFinite(dry, "dry");
+            validateFinite(drz, "drz");
+            MutableTransform mt = entries.computeIfAbsent(part, k -> new MutableTransform());
+            mt.erx += drx;
+            mt.ery += dry;
+            mt.erz += drz;
+            return this;
+        }
+
+        /**
+         * Multiplies local scale {@code (sx, sy, sz)} onto {@code part}. Finite zero and negative
+         * scales are permitted (for hiding subtrees or elastic/back overshoot).
+         */
+        public Builder scale(String part, double sx, double sy, double sz) {
+            Objects.requireNonNull(part, "part");
+            validateScale(sx, "sx");
+            validateScale(sy, "sy");
+            validateScale(sz, "sz");
+            MutableTransform mt = entries.computeIfAbsent(part, k -> new MutableTransform());
+            double nsx = mt.sx * sx;
+            double nsy = mt.sy * sy;
+            double nsz = mt.sz * sz;
+            validateScale(nsx, "sx");
+            validateScale(nsy, "sy");
+            validateScale(nsz, "sz");
+            mt.sx = nsx;
+            mt.sy = nsy;
+            mt.sz = nsz;
+            return this;
+        }
+
+        private static void validateScale(double value, String name) {
+            if (!Double.isFinite(value) || Math.abs(value) > MAX_SCALE) {
+                throw new IllegalArgumentException(
+                        name + " must be finite and within +/-" + MAX_SCALE + ", got: " + value);
+            }
+        }
+
         private static void validateTranslation(double value, String name) {
             if (!Double.isFinite(value) || Math.abs(value) > MAX_TRANSLATION) {
                 throw new IllegalArgumentException(
@@ -193,11 +330,21 @@ public final class RigPose {
                 return IDENTITY;
             }
             Map<String, PartTransform> frozen = new HashMap<>(entries.size() * 2);
+            boolean nonUnitScale = false;
             for (Map.Entry<String, MutableTransform> e : entries.entrySet()) {
                 MutableTransform m = e.getValue();
-                frozen.put(e.getKey(), new PartTransform(m.qx, m.qy, m.qz, m.qw, m.tx, m.ty, m.tz));
+                if (m.sx != 1.0 || m.sy != 1.0 || m.sz != 1.0) {
+                    nonUnitScale = true;
+                }
+                frozen.put(
+                        e.getKey(),
+                        new PartTransform(
+                                m.qx, m.qy, m.qz, m.qw,
+                                m.tx, m.ty, m.tz,
+                                m.erx, m.ery, m.erz,
+                                m.sx, m.sy, m.sz));
             }
-            return new RigPose(Collections.unmodifiableMap(frozen));
+            return new RigPose(Collections.unmodifiableMap(frozen), nonUnitScale);
         }
 
         private Builder composeNormalizedQuat(String part, double rx, double ry, double rz, double rw) {

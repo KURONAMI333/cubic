@@ -3,6 +3,9 @@ package com.kuronami.cubic;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.kuronami.cubic.api.model.BlockbenchAnimator;
+import com.kuronami.cubic.api.model.BlockbenchLoader;
+import com.kuronami.cubic.api.model.CollisionClipTable;
 import com.kuronami.cubic.api.rig.FrameCache;
 import com.kuronami.cubic.api.rig.GridBaker;
 import com.kuronami.cubic.internal.GridVoxelWriter;
@@ -11,6 +14,10 @@ import com.kuronami.cubic.internal.SparseTiledGrid;
 import com.kuronami.cubic.internal.TilePool;
 import com.kuronami.cubic.internal.TiledVoxelMesher;
 import com.kuronami.cubic.internal.collision.VoxelColliderBuilder;
+import com.kuronami.cubic.internal.model.EasingFunctions;
+import com.kuronami.cubic.internal.model.MinimalJsonParser;
+import com.kuronami.cubic.internal.model.MolangExpr;
+import com.kuronami.cubic.internal.model.MolangParser;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -117,7 +124,8 @@ final class CorePurityTest {
     @Test
     void deterministicGeometryClassesUseStrictMathInsteadOfMathTranscendentals() throws IOException {
         Path mainJava = resolveCoreMainJava();
-        String[] deterministicRelPaths = {
+        List<Path> deterministicFiles = new ArrayList<>();
+        String[] explicitRelPaths = {
             "com/kuronami/cubic/api/rig/RigPose.java",
             "com/kuronami/cubic/internal/RigRasterizer.java",
             "com/kuronami/cubic/api/collision/CatenaryCurve.java",
@@ -125,22 +133,42 @@ final class CorePurityTest {
             "com/kuronami/cubic/api/collision/VoxelCollider.java",
             "com/kuronami/cubic/api/collision/TranslatingCollider.java"
         };
+        for (String rel : explicitRelPaths) {
+            Path file = mainJava.resolve(rel);
+            assertTrue(Files.isRegularFile(file), "Missing deterministic source: " + rel);
+            deterministicFiles.add(file);
+        }
+        String[] autoScanDirs = {
+            "com/kuronami/cubic/api/model",
+            "com/kuronami/cubic/internal/model"
+        };
+        for (String dirRel : autoScanDirs) {
+            Path dir = mainJava.resolve(dirRel);
+            assertTrue(Files.isDirectory(dir), "Missing deterministic dir: " + dirRel);
+            try (Stream<Path> walk = Files.walk(dir)) {
+                walk.filter(p -> p.toString().endsWith(".java")).sorted().forEach(deterministicFiles::add);
+            }
+        }
         String[] bannedMathCalls = {
             "Math.sin(",
             "Math.cos(",
             "Math.tan(",
+            "Math.asin(",
+            "Math.acos(",
+            "Math.atan(",
             "Math.sqrt(",
             "Math.atan2(",
             "Math.hypot(",
             "Math.pow(",
+            "Math.exp(",
+            "Math.log(",
             "Math.sinh(",
             "Math.cosh(",
             "Math.tanh(",
             "Math.cbrt("
         };
-        for (String rel : deterministicRelPaths) {
-            Path file = mainJava.resolve(rel);
-            assertTrue(Files.isRegularFile(file), "Missing deterministic source: " + rel);
+        for (Path file : deterministicFiles) {
+            String rel = mainJava.relativize(file).toString();
             String content = Files.readString(file, StandardCharsets.UTF_8);
             for (String call : bannedMathCalls) {
                 // Ensure every match is preceded by "Strict", not bare "Math."
@@ -166,6 +194,13 @@ final class CorePurityTest {
         assertZeroStaticNonFinalFields(VoxelColliderBuilder.class);
         assertZeroStaticNonFinalFields(RigRasterizer.class);
         assertZeroStaticNonFinalFields(GridVoxelWriter.class);
+        assertZeroStaticNonFinalFields(BlockbenchLoader.class);
+        assertZeroStaticNonFinalFields(BlockbenchAnimator.class);
+        assertZeroStaticNonFinalFields(CollisionClipTable.class);
+        assertZeroStaticNonFinalFields(MinimalJsonParser.class);
+        assertZeroStaticNonFinalFields(MolangParser.class);
+        assertZeroStaticNonFinalFields(MolangExpr.class);
+        assertZeroStaticNonFinalFields(EasingFunctions.class);
     }
 
     private static void assertZeroStaticNonFinalFields(Class<?> clazz) {

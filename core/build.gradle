@@ -57,6 +57,14 @@ tasks.named('test', Test) {
     if (v11BenchOut != null) {
         systemProperty 'cubic.v11BenchOut', v11BenchOut
     }
+    def v12BenchOut = System.getProperty('cubic.v12BenchOut')
+    if (v12BenchOut != null) {
+        systemProperty 'cubic.v12BenchOut', v12BenchOut
+    }
+    def writeBlockbenchGolden = System.getProperty('cubic.writeBlockbenchGolden')
+    if (writeBlockbenchGolden != null) {
+        systemProperty 'cubic.writeBlockbenchGolden', writeBlockbenchGolden
+    }
     def writeClothGolden = System.getProperty('cubic.writeClothGolden')
     if (writeClothGolden != null) {
         systemProperty 'cubic.writeClothGolden', writeClothGolden

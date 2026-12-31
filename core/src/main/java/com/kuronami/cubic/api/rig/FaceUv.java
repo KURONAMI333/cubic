@@ -155,7 +155,41 @@ public final class FaceUv {
         }
         double finalU = u0 + (u1 - u0) * su;
         double finalV = v0 + (v1 - v0) * sv;
-        return texture.sampleArgb(finalU, finalV);
+        int x = sampleHalfOpenTexel(finalU, u0, u1, texture.width());
+        int y = sampleHalfOpenTexel(finalV, v0, v1, texture.height());
+        return texture.argb(x, y);
+    }
+
+    /**
+     * Converts a normalized coordinate within {@code [min(a, b), max(a, b)]} into a texel index
+     * using half-open clamping at the upper bound so boundary samples ({@code su == 1.0} or
+     * inverted {@code su == 0.0}) never bleed 1px into an adjacent atlas region.
+     */
+    private static int sampleHalfOpenTexel(double val, double a, double b, int dim) {
+        double minBound = Math.min(a, b);
+        double maxBound = Math.max(a, b);
+        double clamped = val;
+        if (maxBound > minBound) {
+            double upper = Math.nextDown(maxBound);
+            if (clamped >= maxBound) {
+                clamped = Math.max(minBound, upper);
+            } else if (clamped < minBound) {
+                clamped = minBound;
+            }
+            int idx = (int) Math.floor(clamped * dim);
+            double maxTex = maxBound * dim;
+            double nearestInt = Math.rint(maxTex);
+            if (Math.abs(maxTex - nearestInt) <= 1e-12) {
+                int excl = (int) nearestInt;
+                int minIdx = (int) Math.floor(minBound * dim);
+                if (idx >= excl && excl - 1 >= minIdx) {
+                    idx = excl - 1;
+                }
+            }
+            return Math.min(dim - 1, Math.max(0, idx));
+        }
+        int idx = (int) Math.floor(minBound * dim);
+        return Math.min(dim - 1, Math.max(0, idx));
     }
 
     @Override

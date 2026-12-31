@@ -24,8 +24,21 @@ public final class VoxelRigDef {
     private final double[] pivotX;
     private final double[] pivotY;
     private final double[] pivotZ;
+    private final double[] restEulerX;
+    private final double[] restEulerY;
+    private final double[] restEulerZ;
     private final VoxelBox[][] boxes;
     private final Map<String, Integer> nameToIndex;
+    private final double rootTx;
+    private final double rootTy;
+    private final double rootTz;
+    private final double rootScaleW;
+    private final double rootScaleH;
+    private final double rootRotX;
+    private final double rootRotY;
+    private final double rootRotZ;
+    private final boolean hasRootPlacement;
+    private final boolean hasNonUnitRootScale;
 
     private VoxelRigDef(
             String[] partNames,
@@ -33,15 +46,40 @@ public final class VoxelRigDef {
             double[] pivotX,
             double[] pivotY,
             double[] pivotZ,
+            double[] restEulerX,
+            double[] restEulerY,
+            double[] restEulerZ,
             VoxelBox[][] boxes,
-            Map<String, Integer> nameToIndex) {
+            Map<String, Integer> nameToIndex,
+            double rootTx,
+            double rootTy,
+            double rootTz,
+            double rootScaleW,
+            double rootScaleH,
+            double rootRotX,
+            double rootRotY,
+            double rootRotZ,
+            boolean hasRootPlacement) {
         this.partNames = partNames;
         this.parentIndices = parentIndices;
         this.pivotX = pivotX;
         this.pivotY = pivotY;
         this.pivotZ = pivotZ;
+        this.restEulerX = restEulerX;
+        this.restEulerY = restEulerY;
+        this.restEulerZ = restEulerZ;
         this.boxes = boxes;
         this.nameToIndex = nameToIndex;
+        this.rootTx = rootTx;
+        this.rootTy = rootTy;
+        this.rootTz = rootTz;
+        this.rootScaleW = rootScaleW;
+        this.rootScaleH = rootScaleH;
+        this.rootRotX = rootRotX;
+        this.rootRotY = rootRotY;
+        this.rootRotZ = rootRotZ;
+        this.hasRootPlacement = hasRootPlacement;
+        this.hasNonUnitRootScale = rootScaleW != 1.0 || rootScaleH != 1.0;
     }
 
     public static Builder builder() {
@@ -84,6 +122,73 @@ public final class VoxelRigDef {
         return pivotZ[index];
     }
 
+    /**
+     * Rest-pose intrinsic ZYX Euler X angle (radians) for part {@code index}; defaults to {@code 0}.
+     */
+    public double restEulerX(int index) {
+        return restEulerX[index];
+    }
+
+    /**
+     * Rest-pose intrinsic ZYX Euler Y angle (radians) for part {@code index}; defaults to {@code 0}.
+     */
+    public double restEulerY(int index) {
+        return restEulerY[index];
+    }
+
+    /**
+     * Rest-pose intrinsic ZYX Euler Z angle (radians) for part {@code index}; defaults to {@code 0}.
+     */
+    public double restEulerZ(int index) {
+        return restEulerZ[index];
+    }
+
+    public double rootTx() {
+        return rootTx;
+    }
+
+    public double rootTy() {
+        return rootTy;
+    }
+
+    public double rootTz() {
+        return rootTz;
+    }
+
+    public double rootScaleW() {
+        return rootScaleW;
+    }
+
+    public double rootScaleH() {
+        return rootScaleH;
+    }
+
+    public double rootRotX() {
+        return rootRotX;
+    }
+
+    public double rootRotY() {
+        return rootRotY;
+    }
+
+    public double rootRotZ() {
+        return rootRotZ;
+    }
+
+    /**
+     * Returns {@code true} if a non-identity root placement transform ({@code T * S * R}) was configured.
+     */
+    public boolean hasRootPlacement() {
+        return hasRootPlacement;
+    }
+
+    /**
+     * Returns {@code true} if root horizontal or vertical scale differs from {@code 1.0}.
+     */
+    public boolean hasNonUnitRootScale() {
+        return hasNonUnitRootScale;
+    }
+
     public int boxCount(int partIdx) {
         return boxes[partIdx].length;
     }
@@ -99,43 +204,144 @@ public final class VoxelRigDef {
             final double px;
             final double py;
             final double pz;
+            double restRx;
+            double restRy;
+            double restRz;
             final List<VoxelBox> boxes = new ArrayList<>();
 
-            PartEntry(String name, String parent, double px, double py, double pz) {
+            PartEntry(
+                    String name,
+                    String parent,
+                    double px,
+                    double py,
+                    double pz,
+                    double restRx,
+                    double restRy,
+                    double restRz) {
                 this.name = name;
                 this.parent = parent;
                 this.px = px;
                 this.py = py;
                 this.pz = pz;
+                this.restRx = restRx;
+                this.restRy = restRy;
+                this.restRz = restRz;
             }
         }
 
         private final Map<String, PartEntry> entries = new LinkedHashMap<>();
+        private double rootTx;
+        private double rootTy;
+        private double rootTz;
+        private double rootScaleW = 1.0;
+        private double rootScaleH = 1.0;
+        private double rootRotX;
+        private double rootRotY;
+        private double rootRotZ;
+        private boolean hasRootPlacement;
 
         private Builder() {
         }
 
         public Builder part(String name, double pivotX, double pivotY, double pivotZ) {
+            return part(name, pivotX, pivotY, pivotZ, 0.0, 0.0, 0.0);
+        }
+
+        public Builder part(
+                String name,
+                double pivotX,
+                double pivotY,
+                double pivotZ,
+                double restRx,
+                double restRy,
+                double restRz) {
             validatePartName(name);
-            validateFinitePivot(pivotX, pivotY, pivotZ);
+            validateFiniteTriple(pivotX, pivotY, pivotZ, "Pivot coordinates");
+            validateFiniteTriple(restRx, restRy, restRz, "Rest Euler angles");
             if (entries.containsKey(name)) {
                 throw new IllegalArgumentException("Duplicate rig part name: " + name);
             }
-            entries.put(name, new PartEntry(name, null, pivotX, pivotY, pivotZ));
+            entries.put(name, new PartEntry(name, null, pivotX, pivotY, pivotZ, restRx, restRy, restRz));
             return this;
         }
 
         public Builder child(String parent, String name, double pivotX, double pivotY, double pivotZ) {
+            return child(parent, name, pivotX, pivotY, pivotZ, 0.0, 0.0, 0.0);
+        }
+
+        public Builder child(
+                String parent,
+                String name,
+                double pivotX,
+                double pivotY,
+                double pivotZ,
+                double restRx,
+                double restRy,
+                double restRz) {
             validatePartName(parent);
             validatePartName(name);
-            validateFinitePivot(pivotX, pivotY, pivotZ);
+            validateFiniteTriple(pivotX, pivotY, pivotZ, "Pivot coordinates");
+            validateFiniteTriple(restRx, restRy, restRz, "Rest Euler angles");
             if (parent.equals(name)) {
                 throw new IllegalArgumentException("Part cannot be its own parent: " + name);
             }
             if (entries.containsKey(name)) {
                 throw new IllegalArgumentException("Duplicate rig part name: " + name);
             }
-            entries.put(name, new PartEntry(name, parent, pivotX, pivotY, pivotZ));
+            entries.put(name, new PartEntry(name, parent, pivotX, pivotY, pivotZ, restRx, restRy, restRz));
+            return this;
+        }
+
+        /**
+         * Sets the rest-pose intrinsic ZYX Euler angles (radians) for an existing part.
+         */
+        public Builder restEuler(String part, double restRx, double restRy, double restRz) {
+            Objects.requireNonNull(part, "part");
+            validateFiniteTriple(restRx, restRy, restRz, "Rest Euler angles");
+            PartEntry entry = entries.get(part);
+            if (entry == null) {
+                throw new IllegalArgumentException("Unknown rig part: " + part);
+            }
+            entry.restRx = restRx;
+            entry.restRy = restRy;
+            entry.restRz = restRz;
+            return this;
+        }
+
+        /**
+         * Configures an implicit root placement transform applied in {@code T * S * R} order
+         * without injecting a synthetic part name into the rig namespace.
+         */
+        public Builder rootPlacement(
+                double tx,
+                double ty,
+                double tz,
+                double scaleW,
+                double scaleH,
+                double rotX,
+                double rotY,
+                double rotZ) {
+            validateFiniteTriple(tx, ty, tz, "Root translation");
+            validateFiniteTriple(rotX, rotY, rotZ, "Root rotation");
+            if (!Double.isFinite(scaleW) || !Double.isFinite(scaleH)) {
+                throw new IllegalArgumentException("Root scale must be finite");
+            }
+            this.rootTx = tx;
+            this.rootTy = ty;
+            this.rootTz = tz;
+            this.rootScaleW = scaleW;
+            this.rootScaleH = scaleH;
+            this.rootRotX = rotX;
+            this.rootRotY = rotY;
+            this.rootRotZ = rotZ;
+            this.hasRootPlacement = tx != 0.0
+                    || ty != 0.0
+                    || tz != 0.0
+                    || scaleW != 1.0
+                    || scaleH != 1.0
+                    || rotX != 0.0
+                    || rotY != 0.0
+                    || rotZ != 0.0;
             return this;
         }
 
@@ -215,6 +421,9 @@ public final class VoxelRigDef {
             double[] px = new double[count];
             double[] py = new double[count];
             double[] pz = new double[count];
+            double[] rrx = new double[count];
+            double[] rry = new double[count];
+            double[] rrz = new double[count];
             VoxelBox[][] boxArr = new VoxelBox[count][];
             Map<String, Integer> map = new HashMap<>(count * 2);
 
@@ -224,6 +433,9 @@ public final class VoxelRigDef {
                 px[i] = e.px;
                 py[i] = e.py;
                 pz[i] = e.pz;
+                rrx[i] = e.restRx;
+                rry[i] = e.restRy;
+                rrz[i] = e.restRz;
                 boxArr[i] = e.boxes.toArray(new VoxelBox[0]);
                 map.put(e.name, i);
                 if (e.parent == null) {
@@ -237,7 +449,9 @@ public final class VoxelRigDef {
                 }
             }
 
-            return new VoxelRigDef(names, parentIdx, px, py, pz, boxArr, Collections.unmodifiableMap(map));
+            return new VoxelRigDef(
+                    names, parentIdx, px, py, pz, rrx, rry, rrz, boxArr, Collections.unmodifiableMap(map),
+                    rootTx, rootTy, rootTz, rootScaleW, rootScaleH, rootRotX, rootRotY, rootRotZ, hasRootPlacement);
         }
 
         private void visitTopo(PartEntry entry, Map<String, Integer> state, List<PartEntry> ordered) {
@@ -263,9 +477,9 @@ public final class VoxelRigDef {
             }
         }
 
-        private static void validateFinitePivot(double x, double y, double z) {
+        private static void validateFiniteTriple(double x, double y, double z, String label) {
             if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
-                throw new IllegalArgumentException("Pivot coordinates must be finite");
+                throw new IllegalArgumentException(label + " must be finite");
             }
         }
     }
