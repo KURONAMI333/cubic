@@ -3,6 +3,7 @@ package com.kuronami.cubic.api.collision;
 import com.kuronami.cubic.api.voxel.GridSpec;
 import com.kuronami.cubic.api.voxel.VoxelBounds;
 import com.kuronami.cubic.api.voxel.VoxelTile;
+import com.kuronami.cubic.internal.collision.VoxelColliderBuilder;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -404,6 +405,52 @@ public final class VoxelCollider {
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * Translates this collider by an exact integer voxel offset {@code (shiftVx, shiftVy, shiftVz)}
+     * without re-rasterizing geometry. Returns {@code this} (zero allocation) when the shift is
+     * zero or the collider is empty.
+     *
+     * <p>The resulting {@link #geometryHash()} is bit-identical to baking the geometry directly at
+     * the shifted coordinates with {@code GridBaker.bakeCollider}.
+     */
+    public VoxelCollider translated(int shiftVx, int shiftVy, int shiftVz) {
+        if (isEmpty() || (shiftVx == 0 && shiftVy == 0 && shiftVz == 0)) {
+            return this;
+        }
+        return VoxelColliderBuilder.translate(this, shiftVx, shiftVy, shiftVz);
+    }
+
+    /**
+     * Translates this collider by a continuous block-unit offset {@code (dx, dy, dz)} rounded to
+     * the nearest {@code 1 / spec.cellsPerBlock()} voxel via {@code StrictMath.floor(d * n + 0.5)}.
+     * Maximum snap error along each axis is {@code <= 0.5 / spec.cellsPerBlock()} blocks.
+     *
+     * @throws IllegalArgumentException if any offset component is non-finite or overflows int voxel range
+     */
+    public VoxelCollider translatedSnapped(double dx, double dy, double dz) {
+        if (!Double.isFinite(dx) || !Double.isFinite(dy) || !Double.isFinite(dz)) {
+            throw new IllegalArgumentException(
+                    "Translation offset must be finite: (" + dx + ", " + dy + ", " + dz + ")");
+        }
+        if (isEmpty()) {
+            return this;
+        }
+        int n = spec.cellsPerBlock();
+        int sx = snapBlocksToVoxel(dx, n);
+        int sy = snapBlocksToVoxel(dy, n);
+        int sz = snapBlocksToVoxel(dz, n);
+        return translated(sx, sy, sz);
+    }
+
+    static int snapBlocksToVoxel(double blocks, int cellsPerBlock) {
+        double scaled = blocks * cellsPerBlock;
+        double rounded = StrictMath.floor(scaled + 0.5);
+        if (!Double.isFinite(rounded) || rounded < Integer.MIN_VALUE || rounded > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Snapped voxel shift overflows int range: " + blocks);
+        }
+        return (int) rounded;
     }
 
     public long estimatedMemoryBytes() {

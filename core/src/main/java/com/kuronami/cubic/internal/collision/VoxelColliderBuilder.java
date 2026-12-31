@@ -242,6 +242,412 @@ public final class VoxelColliderBuilder {
         return new VoxelCollider(spec, geometryHash, bounds, grid.occupiedVoxelCount(), finalBoxes, blockSlices);
     }
 
+    /**
+     * Translates an existing {@link VoxelCollider} by an exact integer voxel delta without
+     * re-rasterizing geometry, while preserving 64-bit {@code geometryHash} parity with
+     * {@link SparseTiledGrid#computeGeometryHash(GridSpec)}.
+     */
+    public static VoxelCollider translate(VoxelCollider base, int shiftVx, int shiftVy, int shiftVz) {
+        if (base.isEmpty() || (shiftVx == 0 && shiftVy == 0 && shiftVz == 0)) {
+            return base;
+        }
+        GridSpec spec = base.spec();
+        int n = spec.cellsPerBlock();
+        double cellSize = spec.cellSizeDouble();
+        int volume = n * n * n;
+        int words = (volume + 63) >>> 6;
+
+        // 1. Shift bounds
+        VoxelBounds oldB = base.bounds();
+        VoxelBounds newBounds = VoxelBounds.of(
+                oldB.minVx() + shiftVx,
+                oldB.minVy() + shiftVy,
+                oldB.minVz() + shiftVz,
+                oldB.maxVx() + shiftVx,
+                oldB.maxVy() + shiftVy,
+                oldB.maxVz() + shiftVz,
+                cellSize);
+
+        // 2. Shift 3D greedy-merged boxes directly (O(boxCount))
+        int boxCount = base.boxCount();
+        Box3d[] newBoxes = new Box3d[boxCount];
+        double dxBlocks = shiftVx * cellSize;
+        double dyBlocks = shiftVy * cellSize;
+        double dzBlocks = shiftVz * cellSize;
+        for (int i = 0; i < boxCount; i++) {
+            Box3d b = base.box(i);
+            if (b.hasVoxelCoords()) {
+                newBoxes[i] = Box3d.ofVoxels(
+                        b.minVx() + shiftVx, b.minVy() + shiftVy, b.minVz() + shiftVz,
+                        b.maxVx() + shiftVx, b.maxVy() + shiftVy, b.maxVz() + shiftVz,
+                        cellSize);
+            } else {
+                newBoxes[i] = b.offset(dxBlocks, dyBlocks, dzBlocks);
+            }
+        }
+
+        // 3. Shift per-block slices
+        BlockSliceCollider[] newSlices;
+        if (shiftVx % n == 0 && shiftVy % n == 0 && shiftVz % n == 0) {
+            // Fast path: exact whole-block shift preserves per-block bitsets and local boxes verbatim
+            int dbx = shiftVx / n;
+            int dby = shiftVy / n;
+            int dbz = shiftVz / n;
+            int sc = base.blockSliceCount();
+            newSlices = new BlockSliceCollider[sc];
+            for (int i = 0; i < sc; i++) {
+                BlockSliceCollider s = base.blockSlice(i);
+                Box3d[] localArr = new Box3d[s.boxCount()];
+                for (int j = 0; j < localArr.length; j++) {
+                    localArr[j] = s.box(j);
+                }
+                newSlices[i] = new BlockSliceCollider(
+                        s.blockX() + dbx, s.blockY() + dby, s.blockZ() + dbz,
+                        n, s.copyOccupancyBits(), s.occupiedCount(), localArr);
+            }
+        } else {
+            // General sub-block crossing re-slice from existing bitsets (no re-rasterization)
+            newSlices = resliceShiftedBlocks(base, n, volume, words, cellSize, shiftVx, shiftVy, shiftVz);
+        }
+
+        // 4. Compute exact 32^3-tile canonical geometryHash matching SparseTiledGrid.computeGeometryHash
+        long newGeomHash = computeCanonicalGeometryHashFromSlices(newSlices, spec, base.occupiedVoxelCount());
+        return new VoxelCollider(spec, newGeomHash, newBounds, base.occupiedVoxelCount(), newBoxes, newSlices);
+    }
+
+    private static BlockSliceCollider[] resliceShiftedBlocks(
+            VoxelCollider base,
+            int n,
+            int volume,
+            int words,
+            double cellSize,
+            int shiftVx,
+            int shiftVy,
+            int shiftVz) {
+        boolean pow2 = (n & (n - 1)) == 0;
+        int shift = pow2 ? Integer.numberOfTrailingZeros(n) : 0;
+        int mask = n - 1;
+        int nn = n * n;
+
+        Map<Long, SliceAccum> packedSlices = new HashMap<>();
+        Map<BlockKey, SliceAccum> overflowSlices = null;
+        ArrayList<SliceAccum> sliceList = new ArrayList<>(base.blockSliceCount() * 2);
+
+        SliceAccum lastSlice = null;
+        int lastBx = Integer.MIN_VALUE;
+        int lastBy = Integer.MIN_VALUE;
+        int lastBz = Integer.MIN_VALUE;
+
+        for (int si = 0, sc = base.blockSliceCount(); si < sc; si++) {
+            BlockSliceCollider src = base.blockSlice(si);
+            int baseVx = src.blockX() * n + shiftVx;
+            int baseVy = src.blockY() * n + shiftVy;
+            int baseVz = src.blockZ() * n + shiftVz;
+            int wCount = src.bitWordCount();
+
+            for (int w = 0; w < wCount; w++) {
+                long bits = src.bitWord(w);
+                if (bits == 0L) {
+                    continue;
+                }
+                int wordBase = w << 6;
+                while (bits != 0L) {
+                    int idx = wordBase + Long.numberOfTrailingZeros(bits);
+                    bits &= bits - 1L;
+
+                    int ly0 = idx / nn;
+                    int rem = idx - ly0 * nn;
+                    int lz0 = rem / n;
+                    int lx0 = rem - lz0 * n;
+
+                    int vx = baseVx + lx0;
+                    int vy = baseVy + ly0;
+                    int vz = baseVz + lz0;
+
+                    int bx;
+                    int by;
+                    int bz;
+                    int lx;
+                    int ly;
+                    int lz;
+                    if (pow2) {
+                        bx = vx >> shift;
+                        by = vy >> shift;
+                        bz = vz >> shift;
+                        lx = vx & mask;
+                        ly = vy & mask;
+                        lz = vz & mask;
+                    } else {
+                        bx = Math.floorDiv(vx, n);
+                        by = Math.floorDiv(vy, n);
+                        bz = Math.floorDiv(vz, n);
+                        lx = vx - bx * n;
+                        ly = vy - by * n;
+                        lz = vz - bz * n;
+                    }
+
+                    SliceAccum accum;
+                    if (lastSlice != null && lastBx == bx && lastBy == by && lastBz == bz) {
+                        accum = lastSlice;
+                    } else {
+                        if (isPackable(bx, by, bz)) {
+                            long key = packBlockKey(bx, by, bz);
+                            accum = packedSlices.get(key);
+                            if (accum == null) {
+                                accum = new SliceAccum(bx, by, bz, words);
+                                packedSlices.put(key, accum);
+                                sliceList.add(accum);
+                            }
+                        } else {
+                            if (overflowSlices == null) {
+                                overflowSlices = new HashMap<>();
+                            }
+                            BlockKey key = new BlockKey(bx, by, bz);
+                            accum = overflowSlices.get(key);
+                            if (accum == null) {
+                                accum = new SliceAccum(bx, by, bz, words);
+                                overflowSlices.put(key, accum);
+                                sliceList.add(accum);
+                            }
+                        }
+                        lastSlice = accum;
+                        lastBx = bx;
+                        lastBy = by;
+                        lastBz = bz;
+                    }
+
+                    int bIdx = (ly * n + lz) * n + lx;
+                    long bitMask = 1L << (bIdx & 63);
+                    int wordIdx = bIdx >>> 6;
+                    if ((accum.bits[wordIdx] & bitMask) == 0L) {
+                        accum.bits[wordIdx] |= bitMask;
+                        accum.occupied++;
+                    }
+                }
+            }
+        }
+
+        sliceList.sort(SLICE_ORDER);
+
+        BlockSliceCollider[] out = new BlockSliceCollider[sliceList.size()];
+        long[] remScratch = new long[words];
+        ArrayList<Box3d> localScratch = new ArrayList<>();
+        for (int i = 0, sc = sliceList.size(); i < sc; i++) {
+            SliceAccum s = sliceList.get(i);
+            localScratch.clear();
+            if (s.occupied == volume) {
+                localScratch.add(Box3d.ofVoxels(0, 0, 0, n - 1, n - 1, n - 1, cellSize));
+            } else {
+                greedyMergeLocalOnly(s.bits, remScratch, n, words, cellSize, localScratch);
+            }
+            out[i] = new BlockSliceCollider(
+                    s.bx, s.by, s.bz, n, s.bits, s.occupied,
+                    localScratch.toArray(new Box3d[0]));
+        }
+        return out;
+    }
+
+    private static void greedyMergeLocalOnly(
+            long[] bits,
+            long[] rem,
+            int n,
+            int words,
+            double cellSize,
+            ArrayList<Box3d> localOut) {
+        System.arraycopy(bits, 0, rem, 0, words);
+        for (int ly = 0; ly < n; ly++) {
+            for (int lz = 0; lz < n; lz++) {
+                int rowBase = (ly * n + lz) * n;
+                for (int lx = 0; lx < n; ) {
+                    int idx = rowBase + lx;
+                    if ((rem[idx >>> 6] & (1L << (idx & 63))) == 0L) {
+                        lx++;
+                        continue;
+                    }
+                    int w = 1;
+                    while (lx + w < n) {
+                        int nIdx = rowBase + lx + w;
+                        if ((rem[nIdx >>> 6] & (1L << (nIdx & 63))) == 0L) {
+                            break;
+                        }
+                        w++;
+                    }
+                    int d = 1;
+                    expandZ:
+                    while (lz + d < n) {
+                        int zRowBase = (ly * n + (lz + d)) * n + lx;
+                        for (int dx = 0; dx < w; dx++) {
+                            int nIdx = zRowBase + dx;
+                            if ((rem[nIdx >>> 6] & (1L << (nIdx & 63))) == 0L) {
+                                break expandZ;
+                            }
+                        }
+                        d++;
+                    }
+                    int h = 1;
+                    expandY:
+                    while (ly + h < n) {
+                        int yPlane = (ly + h) * n;
+                        for (int dz = 0; dz < d; dz++) {
+                            int zRowBase = (yPlane + (lz + dz)) * n + lx;
+                            for (int dx = 0; dx < w; dx++) {
+                                int nIdx = zRowBase + dx;
+                                if ((rem[nIdx >>> 6] & (1L << (nIdx & 63))) == 0L) {
+                                    break expandY;
+                                }
+                            }
+                        }
+                        h++;
+                    }
+                    for (int dy = 0; dy < h; dy++) {
+                        int yPlane = (ly + dy) * n;
+                        for (int dz = 0; dz < d; dz++) {
+                            int zRowBase = (yPlane + (lz + dz)) * n + lx;
+                            for (int dx = 0; dx < w; dx++) {
+                                int nIdx = zRowBase + dx;
+                                rem[nIdx >>> 6] &= ~(1L << (nIdx & 63));
+                            }
+                        }
+                    }
+                    localOut.add(Box3d.ofVoxels(lx, ly, lz, lx + w - 1, ly + h - 1, lz + d - 1, cellSize));
+                    lx += w;
+                }
+            }
+        }
+    }
+
+    private static final class TileBitsAccum {
+        final int tx;
+        final int ty;
+        final int tz;
+        final long[] bits = new long[Tile32.BITSET_WORDS];
+        int occupied;
+
+        TileBitsAccum(int tx, int ty, int tz) {
+            this.tx = tx;
+            this.ty = ty;
+            this.tz = tz;
+        }
+    }
+
+    private static long computeCanonicalGeometryHashFromSlices(
+            BlockSliceCollider[] slices, GridSpec spec, int totalOccupied) {
+        int n = spec.cellsPerBlock();
+        int nn = n * n;
+
+        Map<Long, TileBitsAccum> packedTiles = new HashMap<>();
+        Map<BlockKey, TileBitsAccum> overflowTiles = null;
+        ArrayList<TileBitsAccum> tileList = new ArrayList<>();
+
+        TileBitsAccum lastTile = null;
+        int lastTx = Integer.MIN_VALUE;
+        int lastTy = Integer.MIN_VALUE;
+        int lastTz = Integer.MIN_VALUE;
+
+        for (BlockSliceCollider s : slices) {
+            int baseVx = s.blockX() * n;
+            int baseVy = s.blockY() * n;
+            int baseVz = s.blockZ() * n;
+            int wCount = s.bitWordCount();
+            for (int w = 0; w < wCount; w++) {
+                long bits = s.bitWord(w);
+                if (bits == 0L) {
+                    continue;
+                }
+                int wordBase = w << 6;
+                while (bits != 0L) {
+                    int idx = wordBase + Long.numberOfTrailingZeros(bits);
+                    bits &= bits - 1L;
+
+                    int ly = idx / nn;
+                    int rem = idx - ly * nn;
+                    int lz = rem / n;
+                    int lx = rem - lz * n;
+
+                    int vx = baseVx + lx;
+                    int vy = baseVy + ly;
+                    int vz = baseVz + lz;
+
+                    int tx = vx >> 5;
+                    int ty = vy >> 5;
+                    int tz = vz >> 5;
+
+                    TileBitsAccum tile;
+                    if (lastTile != null && lastTx == tx && lastTy == ty && lastTz == tz) {
+                        tile = lastTile;
+                    } else {
+                        if (isPackable(tx, ty, tz)) {
+                            long key = packBlockKey(tx, ty, tz);
+                            tile = packedTiles.get(key);
+                            if (tile == null) {
+                                tile = new TileBitsAccum(tx, ty, tz);
+                                packedTiles.put(key, tile);
+                                tileList.add(tile);
+                            }
+                        } else {
+                            if (overflowTiles == null) {
+                                overflowTiles = new HashMap<>();
+                            }
+                            BlockKey key = new BlockKey(tx, ty, tz);
+                            tile = overflowTiles.get(key);
+                            if (tile == null) {
+                                tile = new TileBitsAccum(tx, ty, tz);
+                                overflowTiles.put(key, tile);
+                                tileList.add(tile);
+                            }
+                        }
+                        lastTile = tile;
+                        lastTx = tx;
+                        lastTy = ty;
+                        lastTz = tz;
+                    }
+
+                    int tIdx = ((vy & 31) << 10) | ((vz & 31) << 5) | (vx & 31);
+                    long tMask = 1L << (tIdx & 63);
+                    int tWord = tIdx >>> 6;
+                    if ((tile.bits[tWord] & tMask) == 0L) {
+                        tile.bits[tWord] |= tMask;
+                        tile.occupied++;
+                    }
+                }
+            }
+        }
+
+        tileList.sort((a, b) -> {
+            int c = Integer.compare(a.tx, b.tx);
+            if (c != 0) return c;
+            c = Integer.compare(a.ty, b.ty);
+            if (c != 0) return c;
+            return Integer.compare(a.tz, b.tz);
+        });
+
+        long h = SparseTiledGrid.fnvOffsetBasis();
+        h = SparseTiledGrid.mixHashInt(h, spec.cellsPerBlock());
+        h = SparseTiledGrid.mixHashInt(h, spec.fillMode().ordinal());
+        h = SparseTiledGrid.mixHashInt(h, tileList.size());
+        h = SparseTiledGrid.mixHashInt(h, totalOccupied);
+
+        for (int i = 0, tc = tileList.size(); i < tc; i++) {
+            TileBitsAccum tile = tileList.get(i);
+            h = SparseTiledGrid.mixHashInt(h, tile.tx);
+            h = SparseTiledGrid.mixHashInt(h, tile.ty);
+            h = SparseTiledGrid.mixHashInt(h, tile.tz);
+            h = SparseTiledGrid.mixHashInt(h, tile.occupied);
+
+            long[] bitsArr = tile.bits;
+            for (int w = 0; w < Tile32.BITSET_WORDS; w++) {
+                long bits = bitsArr[w];
+                if (bits == 0L) {
+                    continue;
+                }
+                h = SparseTiledGrid.mixHashInt(h, w);
+                h = SparseTiledGrid.mixHashInt(h, (int) bits);
+                h = SparseTiledGrid.mixHashInt(h, (int) (bits >>> 32));
+            }
+        }
+        return SparseTiledGrid.finalizeHash(h);
+    }
+
     private void greedyMergeBlock(
             SliceAccum slice,
             int n,

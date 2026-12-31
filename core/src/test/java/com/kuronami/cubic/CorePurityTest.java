@@ -122,7 +122,8 @@ final class CorePurityTest {
             "com/kuronami/cubic/internal/RigRasterizer.java",
             "com/kuronami/cubic/api/collision/CatenaryCurve.java",
             "com/kuronami/cubic/api/collision/EntityCollisionHelper.java",
-            "com/kuronami/cubic/api/collision/VoxelCollider.java"
+            "com/kuronami/cubic/api/collision/VoxelCollider.java",
+            "com/kuronami/cubic/api/collision/TranslatingCollider.java"
         };
         String[] bannedMathCalls = {
             "Math.sin(",

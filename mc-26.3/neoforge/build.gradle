@@ -35,7 +35,10 @@ tasks.named('jar', Jar) {
 tasks.named('javadoc', Javadoc) {
     source = files(
         fileTree(rootProject.file('../core/src/main/java')) { include 'com/kuronami/cubic/api/**' },
-        fileTree(rootProject.file('common/src/main/java')) { include 'com/kuronami/cubic/client/v1/**' }
+        fileTree(rootProject.file('common/src/main/java')) {
+            include 'com/kuronami/cubic/common/v1/**'
+            include 'com/kuronami/cubic/client/v1/**'
+        }
     )
     options.encoding = 'UTF-8'
     options.addStringOption('Xdoclint:none', '-quiet')

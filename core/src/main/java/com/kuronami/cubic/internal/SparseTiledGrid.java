@@ -457,6 +457,18 @@ public final class SparseTiledGrid {
         }
     }
 
+    public static long mixHashInt(long hash, int value) {
+        return mixInt(hash, value);
+    }
+
+    public static long finalizeHash(long hash) {
+        return splitmix64(hash);
+    }
+
+    public static long fnvOffsetBasis() {
+        return FNV_OFFSET_BASIS;
+    }
+
     private static long mixInt(long hash, int value) {
         long h = (hash ^ (value & 0xFFFFFFFFL)) * FNV_PRIME;
         return h ^ (h >>> 29);
