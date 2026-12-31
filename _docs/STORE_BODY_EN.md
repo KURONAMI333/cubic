@@ -1,6 +1,10 @@
+<p><img src="https://media.forgecdn.net/attachments/description/1915425/description_276859bd-20dd-4e42-9cec-f829f1e8ffc9.png" alt="Cubic — Realtime world-grid-locked voxel engine for Minecraft" width="776"></p>
+
 **Cubic** is a lightweight, zero-Mixin, zero-config client library that animates articulated rigs, windmills, cloth, ropes, and pendulums directly on Minecraft's orthogonal world voxel grid (1/4 to 1/32 block resolution).
 
-Install Cubic when another mod (such as **Voxel Sway**) requires it, or depend on its MIT-licensed Java 17 core and versioned `client.v1` rendering API in your own mod.
+Install Cubic when another mod (such as [**Voxel Sway**](https://www.curseforge.com/minecraft/mc-mods/voxel-sway)) requires it, or depend on its MIT-licensed Java 17 core and versioned `client.v1` rendering API in your own mod.
+
+<p><img src="https://media.forgecdn.net/attachments/description/1915425/description_eb5219a6-bd73-420c-939a-3f52f2ffed69.gif" alt="Standard slanted rotation compared with Cubic realtime world-grid-locked voxelization" width="776"></p>
 
 ## Highlights
 
@@ -8,6 +12,12 @@ Install Cubic when another mod (such as **Voxel Sway**) requires it, or depend o
 - **Shader-safe rendering (`client.v1`)** — `CubicRenderer` renders immutable `VoxelFrame` tiles with pure translation on the world grid, per-tile lighting (`LightSampler`), automatic Iris/Oculus shadow-pass silhouette support (`ShaderCompat`), and vanilla directional shading when shaders are off.
 - **Reusable physics & procedural wind (`api.motion`, `api.wind`, `api.lod`)** — Includes generic Verlet/PBD `ClothSim`, `RopeSim`, 2-axis `PendulumSim`, angle hysteresis, immutable 3D `WorldWind` (Overworld gusts, Nether updrafts, End swells), and `DistanceBudget` LOD tiers.
 - **Clean library footprint** — 0 Mixins, 0 config files, 0 extra dependencies (no Forge Config API Port required), dedicated-server safe no-op, and MIT licensed.
+
+## Built with Cubic
+
+[**Voxel Sway**](https://www.curseforge.com/minecraft/mc-mods/voxel-sway) uses Cubic to animate vanilla banners, hanging chains, lanterns, vines, crops, cobwebs, leashes, and capes on the 1/16 world grid with realtime shader shadows.
+
+<p><img src="https://media.forgecdn.net/attachments/description/1915425/description_6a73fe11-1d51-46e3-bfa4-ed7fa80d3cba.gif" alt="Voxel Sway powered by Cubic — banners and hanging lanterns swaying on the 1/16 voxel grid with realtime shadows" width="776"></p>
 
 ## For Mod Developers
 
