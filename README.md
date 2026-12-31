@@ -18,15 +18,18 @@ Cubic splits its pure Java 17 geometry/physics core from both-side Minecraft col
 
 - `com.kuronami.cubic.api.*` (pure Java 17, no Minecraft dependencies, `StrictMath` deterministic geometry, SemVer 1.x):
   - `api.voxel`: `GridSpec` (`SUB_16`, `SUB_8`, `SUB_4`, `SUB_2`, `BLOCK_1`, `1..32` cells/block), `FillMode` (`THIN_SAFE_CENTER`, `CENTER_SAMPLE`, `CONSERVATIVE`), `VoxelColor`, `VoxelBounds`, `VoxelTexture`, immutable `32^3`-tiled `VoxelTile` and `VoxelFrame` (with color-independent `geometryHash()`), scoped `VoxelWriter`.
-  - `api.rig`: `FaceUv` & 6-face `BoxUvLayout`, `VoxelBox`, hierarchical `VoxelRigDef`, rigid-only `RigPose`, `CollisionSource` (`GEOMETRY_ONLY` default / `OCCUPIED_VOXELS`), `BakedRigSnapshot`, caller-owned `GridBaker` (`bake`, `bakeCollider`, `bakeWithCollider`, cross-tile face culling, hash-based reuse), and periodic symmetry `FrameCache` (`symmetryPeriodRad`, LRU memory cap).
+  - `api.rig`: `FaceUv` (half-open sub-rectangle sampling preventing 1px atlas bleed) & 6-face `BoxUvLayout`, `VoxelBox`, hierarchical `VoxelRigDef` (per-part `restEuler` and implicit `T*S*R` `rootPlacement`), `RigPose` (unit quaternion, additive `addEulerXYZ`, translation, and finite local `scale` including zero/negative values for subtree hiding and overshoot), `CollisionSource` (`GEOMETRY_ONLY` default / `OCCUPIED_VOXELS`), `BakedRigSnapshot`, caller-owned `GridBaker` (two-tier rigid fast path + general 3×3 affine inverse rasterizer with O(1) zero-scale subtree pruning, cross-tile face culling, hash-based reuse), and periodic symmetry `FrameCache` (`symmetryPeriodRad`, LRU memory cap).
+  - `api.model`: Zero-dependency Bedrock `1.12.0+` `.geo.json` & `.animation.json` pipeline (`BlockbenchLoader`, `BlockbenchGeometry`, `BlockbenchAnimation`, `BlockbenchAnimationSet`, `BlockbenchAnimator`, `MolangContext`, `ModelPlacement`, `UvCompatibilityMode`, `LoadReport`, `LoopMode`, and `CollisionClipTable`). Includes GeckoLib 4.8.x easing curves (`elastic`, `bounce`, `back`, `step`, Catmull-Rom), degree-mode `StrictMath` Molang, 84-pattern Box/Per-Face UV mapping normalized to `.geo.json` `texture_width`/`texture_height` (HD resource-pack safe), automatic double-siding of zero-thickness decorative plates visually while excluding them from default collision, pre-baked `geometryHash`-deduplicated `CollisionClipTable` with O(1) zero-allocation `colliderAt`, `sweptBlocks()`, and automatic pure-translation bridging to `TranslatingCollider`.
   - `api.collision`: `Box3d`, per-block `BlockSliceCollider`, immutable 3D greedy-merged `VoxelCollider` (with 3D-DDA `raycast`, `translated`, and nearest-voxel `translatedSnapped`), `VoxelRaycastHit`, closed-form `CatenaryCurve`, `EntityCollisionHelper`, and `TranslatingCollider`.
   - `api.motion`: `MotionStep`, `ClothConfig`/`ClothSim` (arbitrary vertex pin masks, 4-corner tarps, sliding curtains with Long Range Attachment, full v1.0 strip compatibility), `RopeConfig`/`RopeSim` (per-node masses, extra loads, substepped dual-end tether, capsule/sphere/plane/cylinder colliders, `samplePointAndTangent`), `PendulumConfig`/`PendulumSim`, `AngleHysteresis`.
   - `api.wind`: `WindSample`, read-only `WindSampler`, immutable `WorldWind`.
   - `api.lod`: `LodTier`, `DistanceBudget`.
 - `com.kuronami.cubic.common.v1.*` (Minecraft common bridge, safe on dedicated servers, zero client class references):
   - `CubicCollision`: Direct `BitSetDiscreteVoxelShape` O(1)-indexed `VoxelShape` conversion (`toVoxelShape`, `toBlockShapeMap`), `toWorldAabbs`, and `raycast` without slow `Shapes.or` loops.
+  - `CubicModels` & `BakedClipShapes`: Mod-scoped `.geo.json`/`.animation.json` loading directly from the owning mod container across all 6 loaders (safe on dedicated servers and compatible with both GeckoLib 4 `geo/...` and GeckoLib 5 `geckolib/models/...` paths), one-line static/directional `VoxelShape` baking (`bakeStaticBlockShapes`, `bakeStaticDirectionalShapes`), and pre-baked animated `BakedClipShapes` (`shapeAt(timeSec, relPos)` in O(1), `sweptBlockPositions()`, and `createTranslatingCollider`).
 - `com.kuronami.cubic.client.v1.*` (Minecraft client-only rendering bridge, never loaded on servers):
   - `CubicRenderer`: World-grid-locked `draw(...)` and shadow-pass-only `drawShadow(...)` (taking `BlockPos origin, Vec3 cameraPos, ...` on MC 1.21.1/26.3, plus the camera-rotated `PoseStack worldCameraPose` on MC 1.20.1), along with `drawWithPose(...)` and `emitToConsumer(...)` for entity-attached geometry.
+  - `CubicClientModels`: Combines mod-scoped Bedrock `.geo.json` with active client resource-pack textures via `TextureSampler` into cached visual `VoxelRigDef` instances, automatically evicted on client resource reloads (`F3+T`).
   - `LightSampler`: Per-tile world light sampling (`LightSampler.fromLevel(level)` with 6-neighbor fallback against opaque-block blackouts, or `LightSampler.constant(light)`).
   - `RenderOptions`: Emissive, Nether directional shading, vanilla shading toggle, and continuous `withOffset` options.
   - `ShaderCompat`: Cached reflection bridge for Iris / Oculus shader pack and shadow-pass detection.
@@ -100,11 +103,47 @@ FrameCache cache = FrameCache.builder(WINDMILL_3BLADE, GridSpec.SUB_8, this::pos
 BakedRigSnapshot snap = cache.getOrBake(angleRad, CLIENT_BAKER); // 0.00 ms CPU re-bake on hit
 ```
 
+## Blockbench / GeckoLib Auto-Collision (`common.v1.CubicModels`)
+
+Attach exact 1/16 server-synced `VoxelShape` collision directly to any Bedrock/GeckoLib `.geo.json` and `.animation.json` without hand-writing `Shapes.box(...)` calls:
+
+```java
+// 1. Static directional block shapes (4 horizontal facings, zero Shapes.box):
+Map<Direction, Map<BlockPos, VoxelShape>> shapes =
+    CubicModels.bakeStaticDirectionalShapes(
+        ResourceLocation.fromNamespaceAndPath("mymod", "geo/arch_gate.geo.json"),
+        GridSpec.SUB_16);
+
+// 2. Animated clip collision with automatic sweptBlockPositions() for PROXY_VOLUME blocks:
+BakedClipShapes drawbridge = CubicModels.bakeClipShapes(
+    ResourceLocation.fromNamespaceAndPath("mymod", "geo/drawbridge.geo.json"),
+    ResourceLocation.fromNamespaceAndPath("mymod", "animations/drawbridge.animation.json"),
+    "open_close", GridSpec.SUB_8, ModelPlacement.BLOCK_NORTH, 20);
+// On block placement, place dynamicShape() proxies once at drawbridge.sweptBlockPositions().
+// On getCollisionShape: return drawbridge.shapeAt(timeSec, relPos); // O(1), zero allocation.
+
+// 3. Pure-translation clips automatically bridge to TranslatingCollider for smooth entity carry:
+if (clipShapes.isPureTranslation()) {
+    TranslatingCollider tc = clipShapes.createTranslatingCollider(new GridBaker());
+    clipShapes.updateTranslatingCollider(tc, timeSec);
+}
+```
+
+On MC `26.3`, use `net.minecraft.resources.Identifier` (or the cross-version `(String modId, String path)` overloads). On Fabric with `splitEnvironmentSourceSets()`, place server-accessible `.geo.json` and `.animation.json` files under `src/main/resources`.
+
+## Official Blockbench Plugin (`Cubic Voxel Preview`)
+
+The repository ships a zero-build MIT Blockbench plugin at [tools/blockbench-plugin/cubic_voxel_preview.js](tools/blockbench-plugin/cubic_voxel_preview.js) that previews the exact voxel occupancy and 3D greedy-merged collision boxes computed by Cubic Lib (`1/4` to `1/32` grid resolutions) without modifying Blockbench undo history.
+
+1. In Blockbench, open **File → Plugins → Load Plugin from File** and select `tools/blockbench-plugin/cubic_voxel_preview.js`.
+2. Toggle the live overlay from **View → Toggle Cubic Voxel Preview**.
+3. The plugin disposes all Three.js preview geometries, materials, and listeners automatically on refresh, project switch, and plugin unload.
+
 ## Gradle Dependency
 
 ### Via CurseMaven
 
-CurseForge Project ID: `1915425` (`cubic-lib`). Update the trailing file ID when a newer Cubic release is uploaded to CurseForge.
+CurseForge Project ID: `1915425` (`cubic-lib`). The CurseMaven coordinates below reference the current published `1.1.0` CurseForge files; update the trailing file IDs after `1.2.0` is uploaded to CurseForge.
 
 ```groovy
 repositories {
@@ -133,16 +172,16 @@ dependencies {
 }
 ```
 
-### Local / Maven Coordinates (`1.1.0`)
+### Local / Maven Coordinates (`1.2.0`)
 
 Cubic publishes `core` (pure Java 17) and per-loader/per-MC artifacts with `sources` and `javadoc` JARs:
 
-- `com.kuronami.cubic:cubic-core:1.1.0`
-- `com.kuronami.cubic:cubic-neoforge-1.21.1:1.1.0` / `com.kuronami.cubic:cubic-fabric-1.21.1:1.1.0`
-- `com.kuronami.cubic:cubic-forge-1.20.1:1.1.0` / `com.kuronami.cubic:cubic-fabric-1.20.1:1.1.0`
-- `com.kuronami.cubic:cubic-neoforge-26.3:1.1.0` / `com.kuronami.cubic:cubic-fabric-26.3:1.1.0`
+- `com.kuronami.cubic:cubic-core:1.2.0`
+- `com.kuronami.cubic:cubic-neoforge-1.21.1:1.2.0` / `com.kuronami.cubic:cubic-fabric-1.21.1:1.2.0`
+- `com.kuronami.cubic:cubic-forge-1.20.1:1.2.0` / `com.kuronami.cubic:cubic-fabric-1.20.1:1.2.0`
+- `com.kuronami.cubic:cubic-neoforge-26.3:1.2.0` / `com.kuronami.cubic:cubic-fabric-26.3:1.2.0`
 
-Forge 1.20.1 note: `cubic-forge-1.20.1` is reobfuscated to SRG mappings. In ForgeGradle, Architectury, or Loom dev environments, declare it with `fg.deobf(...)` (for example, `implementation fg.deobf("com.kuronami.cubic:cubic-forge-1.20.1:1.1.0")` or `modImplementation("com.kuronami.cubic:cubic-forge-1.20.1:1.1.0")` when your toolchain remaps `modImplementation`).
+Forge 1.20.1 note: `cubic-forge-1.20.1` is reobfuscated to SRG mappings. In ForgeGradle, Architectury, or Loom dev environments, declare it with `fg.deobf(...)` (for example, `implementation fg.deobf("com.kuronami.cubic:cubic-forge-1.20.1:1.2.0")` or `modImplementation("com.kuronami.cubic:cubic-forge-1.20.1:1.2.0")` when your toolchain remaps `modImplementation`).
 
 ## Mods using Cubic
 

@@ -1,1 +1,1 @@
-Voxel animation, exact voxel collision, and physics library keeping moving parts aligned with Minecraft's block grid.
+Grid-locked voxel animation, Blockbench/GeckoLib auto-collision, and physics library for Minecraft.
