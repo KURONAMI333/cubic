@@ -1,6 +1,6 @@
-**Cubic** is a lightweight, zero-Mixin, zero-config client & core library mod that lets Minecraft mods animate articulated rigs, windmills, cloth, ropes, pendulums, and custom shapes directly on Minecraft's orthogonal world voxel grid (1/4, 1/8, 1/16, up to 1/32 block resolution) instead of smooth slanted polygons.
+**Cubic** is a lightweight, zero-Mixin, zero-config client library that animates articulated rigs, windmills, cloth, ropes, and pendulums directly on Minecraft's orthogonal world voxel grid (1/4 to 1/32 block resolution).
 
-Install Cubic when another mod (such as **Voxel Sway**) lists it as a required dependency, or depend on its MIT-licensed Java 17 core and versioned `client.v1` rendering API in your own mod.
+Install Cubic when another mod (such as **Voxel Sway**) requires it, or depend on its MIT-licensed Java 17 core and versioned `client.v1` rendering API in your own mod.
 
 ## Highlights
 
@@ -8,12 +8,6 @@ Install Cubic when another mod (such as **Voxel Sway**) lists it as a required d
 - **Shader-safe rendering (`client.v1`)** — `CubicRenderer` renders immutable `VoxelFrame` tiles with pure translation on the world grid, per-tile lighting (`LightSampler`), automatic Iris/Oculus shadow-pass silhouette support (`ShaderCompat`), and vanilla directional shading when shaders are off.
 - **Reusable physics & procedural wind (`api.motion`, `api.wind`, `api.lod`)** — Includes generic Verlet/PBD `ClothSim`, `RopeSim`, 2-axis `PendulumSim`, angle hysteresis, immutable 3D `WorldWind` (Overworld gusts, Nether updrafts, End swells), and `DistanceBudget` LOD tiers.
 - **Clean library footprint** — 0 Mixins, 0 config files, 0 extra dependencies (no Forge Config API Port required), dedicated-server safe no-op, and MIT licensed.
-
-## Supported Versions & Loaders
-
-- Minecraft **1.20.1** (Forge & Fabric)
-- Minecraft **1.21.1** (NeoForge & Fabric)
-- Minecraft **26.3** (NeoForge & Fabric)
 
 ## For Mod Developers
 

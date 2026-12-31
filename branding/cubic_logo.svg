@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF7936"/>
+      <stop offset="50%" stop-color="#E84E22"/>
+      <stop offset="100%" stop-color="#B82D0E"/>
+    </linearGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="10" stdDeviation="7" flood-color="#5E1604" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" fill="url(#bgGrad)"/>
+  <g filter="url(#softShadow)">
+  <polygon points="90.795,156.000 264.000,56.000 437.205,156.000 378.315,190.000 264.000,124.000 149.685,190.000" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0.60" stroke-linejoin="miter"/>
+  <polygon points="90.795,156.000 149.685,190.000 149.685,322.000 90.795,356.000" fill="#FFE3D4" stroke="#FFE3D4" stroke-width="0.60" stroke-linejoin="miter"/>
+  <polygon points="90.795,356.000 149.685,322.000 264.000,388.000 378.315,322.000 437.205,356.000 264.000,456.000" fill="#F7B290" stroke="#F7B290" stroke-width="0.60" stroke-linejoin="miter"/>
+  <polygon points="264.000,256.000 264.000,328.000 201.646,292.000 201.646,220.000" fill="#FFE3D4" stroke="#FFE3D4" stroke-width="0.50" stroke-linejoin="miter"/>
+  <polygon points="264.000,256.000 326.354,220.000 326.354,292.000 264.000,328.000" fill="#F7B290" stroke="#F7B290" stroke-width="0.50" stroke-linejoin="miter"/>
+  <polygon points="264.000,256.000 201.646,220.000 264.000,184.000 326.354,220.000" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0.50" stroke-linejoin="miter"/>
+  </g>
+</svg>
