@@ -499,21 +499,21 @@ public final class BlockbenchGeometry {
         // Auto double-side single-sided zero-thickness decorative plates along their thin axis.
         if (kind == CubeKind.THIN_PLATE_X) {
             if (posX.visible() && !negX.visible()) {
-                negX = flipU(posX);
+                negX = mirrorOpposingFace(posX, false);
             } else if (negX.visible() && !posX.visible()) {
-                posX = flipU(negX);
+                posX = mirrorOpposingFace(negX, false);
             }
         } else if (kind == CubeKind.THIN_PLATE_Y) {
             if (posY.visible() && !negY.visible()) {
-                negY = flipU(posY);
+                negY = mirrorOpposingFace(posY, true);
             } else if (negY.visible() && !posY.visible()) {
-                posY = flipU(negY);
+                posY = mirrorOpposingFace(negY, true);
             }
         } else if (kind == CubeKind.THIN_PLATE_Z) {
             if (posZ.visible() && !negZ.visible()) {
-                negZ = flipU(posZ);
+                negZ = mirrorOpposingFace(posZ, false);
             } else if (negZ.visible() && !posZ.visible()) {
-                posZ = flipU(negZ);
+                posZ = mirrorOpposingFace(negZ, false);
             }
         }
 
@@ -556,7 +556,11 @@ public final class BlockbenchGeometry {
         return FaceUv.of(tex, u0, v1, u1, v0, f.rotationDeg);
     }
 
-    private static FaceUv flipU(FaceUv face) {
+    private static FaceUv mirrorOpposingFace(FaceUv face, boolean flipLocalV) {
+        boolean swapV = (face.rotationDeg() == 90 || face.rotationDeg() == 270) ? !flipLocalV : flipLocalV;
+        if (swapV) {
+            return FaceUv.of(face.texture(), face.u0(), face.v1(), face.u1(), face.v0(), face.rotationDeg());
+        }
         return FaceUv.of(face.texture(), face.u1(), face.v0(), face.u0(), face.v1(), face.rotationDeg());
     }
 

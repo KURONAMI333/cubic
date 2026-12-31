@@ -320,6 +320,48 @@ final class BlockbenchGeometryAndUvTest {
         VoxelCollider optInCol = baker.bakeCollider(
                 geo.toCollisionRigDef(ModelPlacement.ENTITY_ORIGIN, true), RigPose.IDENTITY, GridSpec.SUB_16, null);
         assertEquals(visualFrame.occupiedVoxelCount(), optInCol.occupiedVoxelCount());
+
+        // Verify THIN_PLATE_Y with uv_rotation=90 flips V on opposing face so top/bottom match at identical (x, z)
+        int[] quadPixels = new int[4 * 4];
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) {
+                int rgb = (y < 2) ? (x < 2 ? 0xFF0000 : 0x00FF00) : (x < 2 ? 0x0000FF : 0xFFFF00);
+                quadPixels[y * 4 + x] = 0xFF000000 | rgb;
+            }
+        }
+        VoxelTexture quadTex = VoxelTexture.of(4, 4, quadPixels);
+        String yPlateJson = """
+                {
+                  "format_version": "1.12.0",
+                  "minecraft:geometry": [{
+                    "description": { "identifier": "geometry.y_plate", "texture_width": 4, "texture_height": 4 },
+                    "bones": [{
+                      "name": "sheet",
+                      "cubes": [{
+                        "origin": [-4, 4, -4],
+                        "size": [8, 0, 8],
+                        "uv": {
+                          "up": { "uv": [0, 0], "uv_size": [4, 4], "uv_rotation": 90 }
+                        }
+                      }]
+                    }]
+                  }]
+                }
+                """;
+        BlockbenchGeometry yPlateGeo = BlockbenchLoader.parseGeometry(yPlateJson);
+        VoxelRigDef yPlateRig = yPlateGeo.toVoxelRigDef(quadTex);
+        BoxUvLayout yLayout = yPlateRig.box(0, 0).uvLayout();
+        assertTrue(yLayout.posY().visible());
+        assertTrue(yLayout.negY().visible());
+        // At identical world (x, z): posY samples (u, v) while negY samples (u, 1 - v); both must return same texel!
+        for (double u : new double[] {0.15, 0.85}) {
+            for (double v : new double[] {0.15, 0.85}) {
+                assertEquals(
+                        yLayout.posY().sampleArgb(u, v),
+                        yLayout.negY().sampleArgb(u, 1.0 - v),
+                        "THIN_PLATE_Y uv_rotation=90 opposing face mismatch at u=" + u + " v=" + v);
+            }
+        }
     }
 
     @Test

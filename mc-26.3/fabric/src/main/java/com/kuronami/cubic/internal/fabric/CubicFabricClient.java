@@ -1,5 +1,6 @@
 package com.kuronami.cubic.internal.fabric;
 
+import com.kuronami.cubic.client.v1.CubicClientModels;
 import com.kuronami.cubic.client.v1.TextureSampler;
 import com.kuronami.cubic.internal.CubicConstants;
 import net.fabricmc.api.ClientModInitializer;
@@ -20,6 +21,9 @@ public final class CubicFabricClient implements ClientModInitializer {
     public void onInitializeClient() {
         ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(
                 TEXTURE_RELOAD_ID,
-                (ResourceManagerReloadListener) resourceManager -> TextureSampler.clearCache());
+                (ResourceManagerReloadListener) resourceManager -> {
+                    TextureSampler.clearCache();
+                    CubicClientModels.clearCache();
+                });
     }
 }

@@ -1,5 +1,6 @@
 package com.kuronami.cubic.internal.neoforge;
 
+import com.kuronami.cubic.client.v1.CubicClientModels;
 import com.kuronami.cubic.client.v1.TextureSampler;
 import com.kuronami.cubic.internal.CubicConstants;
 import net.minecraft.resources.Identifier;
@@ -25,6 +26,9 @@ public final class CubicNeoForgeMod {
     private static void onAddReloadListeners(AddClientReloadListenersEvent event) {
         event.addListener(
                 TEXTURE_RELOAD_ID,
-                (ResourceManagerReloadListener) resourceManager -> TextureSampler.clearCache());
+                (ResourceManagerReloadListener) resourceManager -> {
+                    TextureSampler.clearCache();
+                    CubicClientModels.clearCache();
+                });
     }
 }
