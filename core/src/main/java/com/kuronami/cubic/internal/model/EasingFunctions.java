@@ -129,7 +129,8 @@ public final class EasingFunctions {
             case EASE_IN_QUART -> pow4(t);
             case EASE_OUT_QUART -> 1.0 - pow4(1.0 - t);
             case EASE_IN_OUT_QUART -> t < 0.5 ? pow4(t * 2.0) * 0.5 : 1.0 - pow4((1.0 - t) * 2.0) * 0.5;
-            case EASE_IN_QUINT -> pow5(t);
+            // GeckoLib 4.8.4 bytecode parity: EASE_IN_QUINT delegates to pow(4), while OUT/IN_OUT use pow(5).
+            case EASE_IN_QUINT -> pow4(t);
             case EASE_OUT_QUINT -> 1.0 - pow5(1.0 - t);
             case EASE_IN_OUT_QUINT -> t < 0.5 ? pow5(t * 2.0) * 0.5 : 1.0 - pow5((1.0 - t) * 2.0) * 0.5;
             case EASE_IN_EXPO -> expo(t);

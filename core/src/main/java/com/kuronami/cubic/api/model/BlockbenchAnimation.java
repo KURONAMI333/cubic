@@ -20,7 +20,6 @@ public final class BlockbenchAnimation {
         final MolangExpr z;
         final EasingFunctions.Kind easing;
         final Double easingArg;
-        final boolean outgoingCatmullRom;
 
         Keyframe3(
                 double timeSec,
@@ -28,15 +27,13 @@ public final class BlockbenchAnimation {
                 MolangExpr y,
                 MolangExpr z,
                 EasingFunctions.Kind easing,
-                Double easingArg,
-                boolean outgoingCatmullRom) {
+                Double easingArg) {
             this.timeSec = timeSec;
             this.x = x;
             this.y = y;
             this.z = z;
             this.easing = easing;
             this.easingArg = easingArg;
-            this.outgoingCatmullRom = outgoingCatmullRom;
         }
     }
 

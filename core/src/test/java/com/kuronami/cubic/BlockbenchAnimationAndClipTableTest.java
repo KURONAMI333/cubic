@@ -70,6 +70,11 @@ final class BlockbenchAnimationAndClipTableTest {
         // Catmull-Rom passes strictly through p1 at t=0 and p2 at t=1
         assertEquals(10.0, EasingFunctions.catmullRom(0.0, 0.0, 10.0, 30.0, 20.0), EPS);
         assertEquals(30.0, EasingFunctions.catmullRom(1.0, 0.0, 10.0, 30.0, 20.0), EPS);
+
+        // GeckoLib 4.8.4 bytecode parity at midpoint t=0.5: easeInQuint uses pow(4), out/inOut use pow(5)
+        assertEquals(0.0625, EasingFunctions.ease(EasingFunctions.Kind.EASE_IN_QUINT, 0.5, null), EPS);
+        assertEquals(1.0 - 0.03125, EasingFunctions.ease(EasingFunctions.Kind.EASE_OUT_QUINT, 0.5, null), EPS);
+        assertEquals(0.5, EasingFunctions.ease(EasingFunctions.Kind.EASE_IN_OUT_QUINT, 0.5, null), EPS);
     }
 
     @Test
@@ -286,6 +291,44 @@ final class BlockbenchAnimationAndClipTableTest {
                 geo, clip, GridSpec.SUB_8, ModelPlacement.BLOCK_NORTH, 10, baker);
         assertFalse(table.isPureTranslation());
         assertThrows(IllegalStateException.class, () -> table.createTranslatingCollider(baker));
+
+        // Regression (R1): Catmull-Rom destination-only rule matches GeckoLib 4.8.4 (A=catmullrom -> B=linear stays linear)
+        String lerpTestJson = """
+                {
+                  "format_version": "1.8.0",
+                  "animations": {
+                    "dest_only": {
+                      "loop": false,
+                      "animation_length": 2.0,
+                      "bones": {
+                        "arm": {
+                          "position": {
+                            "0.0": { "post": [0, 0, 0], "lerp_mode": "catmullrom" },
+                            "1.0": [0, 16, 0],
+                            "2.0": [0, 0, 0]
+                          }
+                        }
+                      }
+                    },
+                    "extreme_len": {
+                      "loop": false,
+                      "animation_length": 1e18,
+                      "bones": {
+                        "arm": { "position": [0, 0, 0] }
+                      }
+                    }
+                  }
+                }
+                """;
+        BlockbenchAnimationSet r1Set = BlockbenchLoader.parseAnimations(lerpTestJson);
+        BlockbenchAnimation destOnly = r1Set.requireClip("dest_only");
+        // At t=0.5 between 0 and 16 with destination=LINEAR, exact midpoint is 8/16 = 0.5 (not Catmull-Rom overshoot 0.625)
+        assertEquals(0.5, BlockbenchAnimator.evaluate(destOnly, 0.5).ty("arm"), EPS);
+
+        // Regression (R1): Extreme animation_length rejects cleanly before long overflow
+        BlockbenchAnimation extreme = r1Set.requireClip("extreme_len");
+        assertThrows(IllegalArgumentException.class, () ->
+                CollisionClipTable.bake(geo, extreme, GridSpec.SUB_8, ModelPlacement.BLOCK_NORTH, 20, baker));
     }
 
     private static double eval(String expr, MolangContext ctx) {

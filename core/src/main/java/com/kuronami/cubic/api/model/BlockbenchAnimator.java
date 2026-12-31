@@ -326,9 +326,8 @@ public final class BlockbenchAnimator {
         double p2y = k2.y.evaluate(resolver);
         double p2z = k2.z.evaluate(resolver);
 
-        boolean useCatmull = k2.easing == EasingFunctions.Kind.CATMULLROM
-                || (k2.easing == EasingFunctions.Kind.LINEAR && k1.outgoingCatmullRom);
-        if (useCatmull) {
+        // GeckoLib 4.8.4 parity: segment [k1 -> k2] always uses destination keyframe k2's easing.
+        if (k2.easing == EasingFunctions.Kind.CATMULLROM) {
             BlockbenchAnimation.Keyframe3 k0 = k > 0 ? frames.get(k - 1) : k1;
             BlockbenchAnimation.Keyframe3 k3 = (k + 2 < n) ? frames.get(k + 2) : k2;
             out3[0] = EasingFunctions.catmullRom(alpha, k0.x.evaluate(resolver), p1x, p2x, k3.x.evaluate(resolver));

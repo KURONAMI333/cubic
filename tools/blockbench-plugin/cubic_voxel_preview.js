@@ -203,7 +203,8 @@
       case 'easeinquart': return easePow4(t);
       case 'easeoutquart': return 1.0 - easePow4(1.0 - t);
       case 'easeinoutquart': return t < 0.5 ? easePow4(t * 2.0) * 0.5 : 1.0 - easePow4((1.0 - t) * 2.0) * 0.5;
-      case 'easeinquint': return easePow5(t);
+      // GeckoLib 4.8.4 bytecode parity: easeInQuint delegates to pow(4), while out/inOut use pow(5).
+      case 'easeinquint': return easePow4(t);
       case 'easeoutquint': return 1.0 - easePow5(1.0 - t);
       case 'easeinoutquint': return t < 0.5 ? easePow5(t * 2.0) * 0.5 : 1.0 - easePow5((1.0 - t) * 2.0) * 0.5;
       case 'easeinexpo': return easeExpo(t);
@@ -688,13 +689,12 @@
     const frames = [];
     if (typeof ch === 'number' || typeof ch === 'string' || Array.isArray(ch)) {
       const v = parseVec3Exprs(ch, defVal);
-      frames.push({ t: 0, x: v[0], y: v[1], z: v[2], easing: 'linear', arg: null, outCatmull: false });
+      frames.push({ t: 0, x: v[0], y: v[1], z: v[2], easing: 'linear', arg: null });
       return frames;
     }
     if (typeof ch !== 'object') return [];
     function addObj(ts, obj) {
       const easingName = typeof obj.easing === 'string' ? obj.easing : (typeof obj.lerp_mode === 'string' ? obj.lerp_mode : 'linear');
-      const outCatmull = typeof obj.lerp_mode === 'string' && obj.lerp_mode.toLowerCase() === 'catmullrom';
       let arg = null;
       if (Array.isArray(obj.easingArgs) && obj.easingArgs.length > 0) {
         const rawArg = obj.easingArgs[0];
@@ -702,19 +702,19 @@
       }
       if ('vector' in obj) {
         const v = parseVec3Exprs(obj.vector, defVal);
-        frames.push({ t: ts, x: v[0], y: v[1], z: v[2], easing: easingName, arg, outCatmull });
+        frames.push({ t: ts, x: v[0], y: v[1], z: v[2], easing: easingName, arg });
         return;
       }
       if ('pre' in obj) {
         const preTs = ts === 0 ? 0 : ts - 0.001;
         const preVal = (obj.pre && typeof obj.pre === 'object' && !Array.isArray(obj.pre) && 'vector' in obj.pre) ? obj.pre.vector : obj.pre;
         const v = parseVec3Exprs(preVal, defVal);
-        frames.push({ t: preTs, x: v[0], y: v[1], z: v[2], easing: 'linear', arg: null, outCatmull: false });
+        frames.push({ t: preTs, x: v[0], y: v[1], z: v[2], easing: 'linear', arg: null });
       }
       if ('post' in obj) {
         const postVal = (obj.post && typeof obj.post === 'object' && !Array.isArray(obj.post) && 'vector' in obj.post) ? obj.post.vector : obj.post;
         const v = parseVec3Exprs(postVal, defVal);
-        frames.push({ t: ts, x: v[0], y: v[1], z: v[2], easing: easingName, arg, outCatmull });
+        frames.push({ t: ts, x: v[0], y: v[1], z: v[2], easing: easingName, arg });
       }
     }
     if ('vector' in ch || 'pre' in ch || 'post' in ch) {
@@ -727,7 +727,7 @@
       if (val && typeof val === 'object' && !Array.isArray(val)) addObj(ts, val);
       else {
         const v = parseVec3Exprs(val, defVal);
-        frames.push({ t: ts, x: v[0], y: v[1], z: v[2], easing: 'linear', arg: null, outCatmull: false });
+        frames.push({ t: ts, x: v[0], y: v[1], z: v[2], easing: 'linear', arg: null });
       }
     }
     frames.sort((a, b) => a.t - b.t);
@@ -784,7 +784,7 @@
     const p1x = k1.x(animTime, vars), p1y = k1.y(animTime, vars), p1z = k1.z(animTime, vars);
     const p2x = k2.x(animTime, vars), p2y = k2.y(animTime, vars), p2z = k2.z(animTime, vars);
     const k2Ease = k2.easing ? k2.easing.toLowerCase() : 'linear';
-    if (k2Ease === 'catmullrom' || (k2Ease === 'linear' && k1.outCatmull)) {
+    if (k2Ease === 'catmullrom') {
       const k0 = k > 0 ? frames[k - 1] : k1;
       const k3 = k + 2 < n ? frames[k + 2] : k2;
       return [

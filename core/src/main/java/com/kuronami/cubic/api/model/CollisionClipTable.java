@@ -152,16 +152,16 @@ public final class CollisionClipTable {
             intervals = 1;
             sampleCount = 1;
         } else {
-            long rawIntervals = Math.max(1L, (long) StrictMath.ceil(length * sampleHz));
+            double scaled = length * sampleHz;
             boolean isLoop = animation.loopMode() == LoopMode.LOOP;
-            long rawSamples = isLoop ? rawIntervals : rawIntervals + 1L;
-            if (rawSamples > MAX_SAMPLES) {
+            int maxIntervals = isLoop ? MAX_SAMPLES : (MAX_SAMPLES - 1);
+            if (!Double.isFinite(scaled) || scaled > maxIntervals) {
                 throw new IllegalArgumentException(
-                        "Clip '" + animation.name() + "' at " + sampleHz + " Hz requires "
-                                + rawSamples + " samples, exceeding limit " + MAX_SAMPLES);
+                        "Clip '" + animation.name() + "' (length=" + length + "s at " + sampleHz
+                                + " Hz) exceeds maximum sample limit " + MAX_SAMPLES);
             }
-            intervals = (int) rawIntervals;
-            sampleCount = (int) rawSamples;
+            intervals = Math.max(1, (int) StrictMath.ceil(scaled));
+            sampleCount = isLoop ? intervals : (intervals + 1);
         }
 
         VoxelCollider[] frames = new VoxelCollider[sampleCount];

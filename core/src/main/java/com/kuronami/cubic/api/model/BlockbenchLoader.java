@@ -427,13 +427,13 @@ public final class BlockbenchLoader {
         if (channelObj instanceof Number || channelObj instanceof String) {
             MolangExpr[] vec = parseVectorExprs(channelObj, defaultVal, target, anyDynamic, diagnostics);
             frames.add(new BlockbenchAnimation.Keyframe3(
-                    0.0, vec[0], vec[1], vec[2], EasingFunctions.Kind.LINEAR, null, false));
+                    0.0, vec[0], vec[1], vec[2], EasingFunctions.Kind.LINEAR, null));
             return Collections.unmodifiableList(frames);
         }
         if (channelObj instanceof List<?>) {
             MolangExpr[] vec = parseVectorExprs(channelObj, defaultVal, target, anyDynamic, diagnostics);
             frames.add(new BlockbenchAnimation.Keyframe3(
-                    0.0, vec[0], vec[1], vec[2], EasingFunctions.Kind.LINEAR, null, false));
+                    0.0, vec[0], vec[1], vec[2], EasingFunctions.Kind.LINEAR, null));
             return Collections.unmodifiableList(frames);
         }
         Map<String, Object> map = MinimalJsonParser.asObject(channelObj);
@@ -473,7 +473,7 @@ public final class BlockbenchLoader {
                 MolangExpr[] vec = parseVectorExprs(
                         val, defaultVal, target + "@" + entry.getKey(), anyDynamic, diagnostics);
                 frames.add(new BlockbenchAnimation.Keyframe3(
-                        ts, vec[0], vec[1], vec[2], EasingFunctions.Kind.LINEAR, null, false));
+                        ts, vec[0], vec[1], vec[2], EasingFunctions.Kind.LINEAR, null));
             }
         }
 
@@ -496,12 +496,11 @@ public final class BlockbenchLoader {
 
         EasingFunctions.Kind easingKind = resolveEasing(
                 easingName != null ? easingName : lerpMode, target, diagnostics);
-        boolean outgoingCatmull = "catmullrom".equalsIgnoreCase(lerpMode);
 
         if (obj.containsKey("vector")) {
             MolangExpr[] vec = parseVectorExprs(obj.get("vector"), defaultVal, target, anyDynamic, diagnostics);
             out.add(new BlockbenchAnimation.Keyframe3(
-                    ts, vec[0], vec[1], vec[2], easingKind, easingArg, outgoingCatmull));
+                    ts, vec[0], vec[1], vec[2], easingKind, easingArg));
             return;
         }
         boolean added = false;
@@ -510,14 +509,14 @@ public final class BlockbenchLoader {
             Object preVal = unwrapVectorContainer(obj.get("pre"));
             MolangExpr[] vec = parseVectorExprs(preVal, defaultVal, target + ".pre", anyDynamic, diagnostics);
             out.add(new BlockbenchAnimation.Keyframe3(
-                    preTs, vec[0], vec[1], vec[2], EasingFunctions.Kind.LINEAR, null, false));
+                    preTs, vec[0], vec[1], vec[2], EasingFunctions.Kind.LINEAR, null));
             added = true;
         }
         if (obj.containsKey("post")) {
             Object postVal = unwrapVectorContainer(obj.get("post"));
             MolangExpr[] vec = parseVectorExprs(postVal, defaultVal, target + ".post", anyDynamic, diagnostics);
             out.add(new BlockbenchAnimation.Keyframe3(
-                    ts, vec[0], vec[1], vec[2], easingKind, easingArg, outgoingCatmull));
+                    ts, vec[0], vec[1], vec[2], easingKind, easingArg));
             added = true;
         }
         if (!added) {
