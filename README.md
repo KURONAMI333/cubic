@@ -133,11 +133,11 @@ On MC `26.3`, use `net.minecraft.resources.Identifier` (or the cross-version `(S
 
 ## Official Blockbench Plugin (`Cubic Voxel Preview`)
 
-The repository ships a zero-build MIT Blockbench plugin at [tools/blockbench-plugin/cubic_voxel_preview.js](tools/blockbench-plugin/cubic_voxel_preview.js) that previews the exact voxel occupancy and 3D greedy-merged collision boxes computed by Cubic Lib (`1/4` to `1/32` grid resolutions) without modifying Blockbench undo history.
+The repository ships a zero-build MIT Blockbench plugin at [tools/blockbench-plugin/cubic_voxel_preview.js](tools/blockbench-plugin/cubic_voxel_preview.js) that previews the exact voxel occupancy, 3D greedy-merged collision boxes, and occupied block bounds computed by Cubic Lib (`1/1` to `1/16` presets) — including live animation pose tracking in Animate mode — without modifying Blockbench undo history.
 
 1. In Blockbench, open **File → Plugins → Load Plugin from File** and select `tools/blockbench-plugin/cubic_voxel_preview.js`.
-2. Toggle the live overlay from **View → Toggle Cubic Voxel Preview**.
-3. The plugin disposes all Three.js preview geometries, materials, and listeners automatically on refresh, project switch, and plugin unload.
+2. Toggle the live overlay from **View → Toggle Cubic Voxel Preview** or use the **Cubic Voxel Preview** side panel to adjust resolution, fill mode, placement, display mode (`Voxels + Collision` / `Voxels Only` / `Collision Wireframe Only`), block bounds, and original-model visibility, while inspecting real-time `Occupied Voxels`, `3D Greedy Boxes`, `Occupied Blocks`, `geometryHash`, and `Mode / Pose`.
+3. The plugin renders with unified `BufferGeometry` draw calls (at most 3 draw calls total) and automatically restores original model visibility and disposes all Three.js geometries, materials, panel UI, and listeners on refresh, project switch, and plugin unload.
 
 ## Gradle Dependency
 

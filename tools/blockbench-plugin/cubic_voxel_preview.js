@@ -23,7 +23,7 @@
     root.CubicVoxelPreview = api;
   }
   if (typeof Plugin !== 'undefined' && typeof Plugin.register === 'function') {
-    api.registerBlockbenchPlugin(api.defaultEnv());
+    api._liveHandle = api.registerBlockbenchPlugin(api.defaultEnv());
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
@@ -875,6 +875,21 @@
       }
     }
 
+    hasVoxel(vx, vy, vz) {
+      const tx = vx >> 5;
+      const ty = vy >> 5;
+      const tz = vz >> 5;
+      const tile = this.tiles.get(tx + ',' + ty + ',' + tz);
+      if (!tile) return false;
+      const lx = vx & 31, ly = vy & 31, lz = vz & 31;
+      const idx = (ly << 10) | (lz << 5) | lx;
+      const word = idx >>> 6;
+      const bit = idx & 63;
+      const slot = (word << 1) + (bit >= 32 ? 1 : 0);
+      const mask = (1 << (bit & 31)) >>> 0;
+      return (tile.bits[slot] & mask) !== 0;
+    }
+
     getSortedTiles() {
       const arr = [];
       for (const t of this.tiles.values()) {
@@ -1039,7 +1054,9 @@
         pruned[i] = 1;
         continue;
       }
-      const pt = pose && pose.parts ? pose.parts[part.name] : null;
+      const pt = pose && pose.parts
+        ? (pose.parts instanceof Map ? pose.parts.get(part.name) : pose.parts[part.name])
+        : null;
       const sx = pt ? pt.sx : 1.0, sy = pt ? pt.sy : 1.0, sz = pt ? pt.sz : 1.0;
       if (useAffine && (Math.abs(sx) <= SCALE_PRUNE_EPS || Math.abs(sy) <= SCALE_PRUNE_EPS || Math.abs(sz) <= SCALE_PRUNE_EPS)) {
         pruned[i] = 1;
@@ -1103,7 +1120,7 @@
   function buildColliderSummary(grid, cellsPerBlock, fillModeOrd) {
     const geometryHash = grid.computeGeometryHashHex(cellsPerBlock, fillModeOrd);
     if (grid.totalOccupied === 0) {
-      return { geometryHash, occupiedVoxelCount: 0, boxCount: 0, blockSliceCount: 0, bounds: [0, 0, 0, 0, 0, 0], boxes: [] };
+      return { geometryHash, occupiedVoxelCount: 0, boxCount: 0, blockSliceCount: 0, bounds: [0, 0, 0, 0, 0, 0], boxes: [], blockSlices: [] };
     }
     const n = cellsPerBlock;
     const vol = n * n * n;
@@ -1201,7 +1218,8 @@
       boxCount: merged.length,
       blockSliceCount: sliceList.length,
       bounds: [grid.minVx, grid.minVy, grid.minVz, grid.maxVx, grid.maxVy, grid.maxVz],
-      boxes: merged
+      boxes: merged,
+      blockSlices: sliceList.map((s) => [s.bx, s.by, s.bz])
     };
   }
 
@@ -1238,13 +1256,16 @@
   }
 
   // --- Convert live Blockbench Group.all / Cube.all into RigDef ---
-  // Note Blockbench naming: cube.origin = pivot, cube.from/cube.to = box bounds, cube.inflate, cube.rotation, cube.visibility
-  function buildRigFromBlockbenchScene(groups, cubes, placement, includeZeroThicknessPlates) {
+  // Matches JannisX11/blockbench js/formats/bedrock/bedrock.js:919-1005:
+  // Blockbench internal coordinates are right-handed (+X right, +Y up, +Z south);
+  // Bedrock export negates pivot.x, rotation.x, rotation.y, and mirrors cube.origin.x = -(minX + sizeX).
+  function buildSceneRig(groups, cubes, placement, includeZeroThicknessPlates) {
     const pl = typeof placement === 'string'
       ? (PLACEMENTS[placement] || PLACEMENTS.ENTITY_ORIGIN)
       : (placement || PLACEMENTS.ENTITY_ORIGIN);
     const syntheticBones = [];
     const byUuid = new Map();
+    const groupToBoneName = new Map();
     const usedNames = new Set();
 
     function uniqueBoneName(base) {
@@ -1255,47 +1276,343 @@
       return name;
     }
 
-    const rootBone = { name: uniqueBoneName('__root__'), parent: null, pivot: [0, 0, 0], rotation: [0, 0, 0], neverRender: false, cubes: [] };
+    const rootBone = {
+      name: uniqueBoneName('__root__'),
+      parent: null,
+      _parentRef: null,
+      pivot: [0, 0, 0],
+      rotation: [0, 0, 0],
+      neverRender: false,
+      _selfHidden: false,
+      _subtreeHidden: false,
+      cubes: []
+    };
     syntheticBones.push(rootBone);
 
     for (const g of (groups || [])) {
       if (!g) continue;
+      const go = Array.isArray(g.origin) ? g.origin : [0, 0, 0];
+      const gr = Array.isArray(g.rotation) ? g.rotation : [0, 0, 0];
+      const boneName = uniqueBoneName(g.name || 'group');
+      const selfHidden = g.visibility === false || g.export === false;
       const b = {
-        name: uniqueBoneName(g.name || 'group'),
+        name: boneName,
         parent: null,
         _parentRef: g.parent && g.parent !== 'root' ? g.parent : null,
-        pivot: Array.isArray(g.origin) ? g.origin : [0, 0, 0],
-        rotation: Array.isArray(g.rotation) ? g.rotation : [0, 0, 0],
-        neverRender: g.visibility === false,
+        pivot: [-go[0] + 0, go[1] + 0, go[2] + 0],
+        rotation: [-gr[0] + 0, -gr[1] + 0, gr[2] + 0],
+        neverRender: selfHidden || g.neverRender === true,
+        _selfHidden: selfHidden,
+        _subtreeHidden: selfHidden,
         cubes: []
       };
-      byUuid.set(g.uuid || g, b);
+      const key = g.uuid || g;
+      byUuid.set(key, b);
+      groupToBoneName.set(key, boneName);
       syntheticBones.push(b);
     }
+
     for (const b of syntheticBones) {
       if (b._parentRef) {
         const p = byUuid.get(b._parentRef.uuid || b._parentRef);
         if (p) b.parent = p.name;
       }
     }
+
+    // Propagate ancestor visibility===false / export===false to all descendants (cycle-safe)
+    const byName = new Map();
+    for (const b of syntheticBones) byName.set(b.name, b);
+    const visState = new Map(); // 1=visiting, 2=resolved
+    function resolveSubtreeHidden(bone) {
+      const st = visState.get(bone.name);
+      if (st === 2) return bone._subtreeHidden;
+      if (st === 1) return bone._subtreeHidden;
+      visState.set(bone.name, 1);
+      if (bone.parent && byName.has(bone.parent)) {
+        if (resolveSubtreeHidden(byName.get(bone.parent))) {
+          bone._subtreeHidden = true;
+          bone.neverRender = true;
+        }
+      }
+      visState.set(bone.name, 2);
+      return bone._subtreeHidden;
+    }
+    for (const b of syntheticBones) resolveSubtreeHidden(b);
+
     for (const c of (cubes || [])) {
-      if (!c || c.visibility === false) continue;
-      const from = Array.isArray(c.from) ? c.from : [0, 0, 0];
-      const to = Array.isArray(c.to) ? c.to : [0, 0, 0];
+      if (!c || c.visibility === false || c.export === false) continue;
       const parentBone = (c.parent && c.parent !== 'root' && byUuid.get(c.parent.uuid || c.parent)) || rootBone;
+      if (parentBone._subtreeHidden || parentBone.neverRender) continue;
+
+      const rawFrom = Array.isArray(c.from) ? c.from : [0, 0, 0];
+      const rawTo = Array.isArray(c.to) ? c.to : [0, 0, 0];
+      const minX = Math.min(rawFrom[0], rawTo[0]);
+      const maxX = Math.max(rawFrom[0], rawTo[0]);
+      const minY = Math.min(rawFrom[1], rawTo[1]);
+      const maxY = Math.max(rawFrom[1], rawTo[1]);
+      const minZ = Math.min(rawFrom[2], rawTo[2]);
+      const maxZ = Math.max(rawFrom[2], rawTo[2]);
+      const sx = maxX - minX;
+      const sy = maxY - minY;
+      const sz = maxZ - minZ;
+
+      const co = Array.isArray(c.origin) ? c.origin : null;
+      const cr = Array.isArray(c.rotation) ? c.rotation : [0, 0, 0];
       parentBone.cubes.push({
-        origin: [from[0], from[1], from[2]],
-        size: [to[0] - from[0], to[1] - from[1], to[2] - from[2]],
-        pivot: Array.isArray(c.origin) ? c.origin : parentBone.pivot,
-        rotation: Array.isArray(c.rotation) ? c.rotation : [0, 0, 0],
+        origin: [-(minX + sx) + 0, minY + 0, minZ + 0],
+        size: [sx, sy, sz],
+        pivot: co ? [-co[0] + 0, co[1] + 0, co[2] + 0] : parentBone.pivot,
+        rotation: [-cr[0] + 0, -cr[1] + 0, cr[2] + 0],
         inflate: typeof c.inflate === 'number' ? c.inflate : 0
       });
     }
-    return buildRigFromGeoJson({ 'minecraft:geometry': [{ bones: syntheticBones }] }, pl, includeZeroThicknessPlates);
+
+    const rigDef = buildRigFromGeoJson({ 'minecraft:geometry': [{ bones: syntheticBones }] }, pl, includeZeroThicknessPlates);
+    return { rigDef, groupToBoneName };
+  }
+
+  function buildRigFromBlockbenchScene(groups, cubes, placement, includeZeroThicknessPlates) {
+    return buildSceneRig(groups, cubes, placement, includeZeroThicknessPlates).rigDef;
+  }
+
+  // --- Extract live animation pose from Blockbench Group.mesh deltas ---
+  // Matches js/animations/timeline_animators.js:375-422 & js/outliner/types/group.js:680-681:
+  // mesh.rotation - mesh.fix_rotation (rad, ZYX), (mesh.position - mesh.fix_position) / 16 (blocks),
+  // mesh.scale (Blockbench clamps 0 -> 0.00001, matching Cubic's SCALE_PRUNE_EPS = 1e-4).
+  function extractLivePoseFromBlockbench(groups, env, groupToBoneName) {
+    if (!Array.isArray(groups) || groups.length === 0) return null;
+    const inAnimateMode = !!(
+      (env && env.Modes && env.Modes.animate) ||
+      (env && env.Animator && env.Animator.open)
+    );
+    const parts = new Map();
+    let hasNonUnitScale = false;
+    const EPS = 1e-9;
+
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      if (!g || !g.mesh) continue;
+      const mesh = g.mesh;
+      const fixRot = mesh.fix_rotation;
+      const fixPos = mesh.fix_position;
+      const rot = mesh.rotation;
+      const pos = mesh.position;
+      const scl = mesh.scale;
+      if (!fixRot || !fixPos || !rot || !pos) continue;
+
+      const erx = Number.isFinite(rot.x - fixRot.x) ? (rot.x - fixRot.x) : 0.0;
+      const ery = Number.isFinite(rot.y - fixRot.y) ? (rot.y - fixRot.y) : 0.0;
+      const erz = Number.isFinite(rot.z - fixRot.z) ? (rot.z - fixRot.z) : 0.0;
+
+      const tx = Number.isFinite(pos.x - fixPos.x) ? ((pos.x - fixPos.x) * INV_16) : 0.0;
+      const ty = Number.isFinite(pos.y - fixPos.y) ? ((pos.y - fixPos.y) * INV_16) : 0.0;
+      const tz = Number.isFinite(pos.z - fixPos.z) ? ((pos.z - fixPos.z) * INV_16) : 0.0;
+
+      const sx = scl && Number.isFinite(scl.x) ? scl.x : 1.0;
+      const sy = scl && Number.isFinite(scl.y) ? scl.y : 1.0;
+      const sz = scl && Number.isFinite(scl.z) ? scl.z : 1.0;
+
+      const rotDiff = Math.abs(erx) > EPS || Math.abs(ery) > EPS || Math.abs(erz) > EPS;
+      const posDiff = Math.abs(tx) > EPS || Math.abs(ty) > EPS || Math.abs(tz) > EPS;
+      const sclDiff = Math.abs(sx - 1.0) > EPS || Math.abs(sy - 1.0) > EPS || Math.abs(sz - 1.0) > EPS;
+
+      if (rotDiff || posDiff || sclDiff) {
+        if (sclDiff) hasNonUnitScale = true;
+        const key = g.uuid || g;
+        const boneName = (groupToBoneName && groupToBoneName.get(key)) || g.name;
+        if (boneName) {
+          parts.set(boneName, { erx, ery, erz, tx, ty, tz, sx, sy, sz });
+        }
+      }
+    }
+
+    if (parts.size === 0) return null;
+    return { parts, hasNonUnitScale, animatedBoneCount: parts.size };
   }
 
   // =========================================================================
-  // 2. Thin Blockbench Adapter (non-Undo Three.js overlay, strict .dispose())
+  // 2. Unified Three.js BufferGeometry Builders (<= 3 draw calls total)
+  // =========================================================================
+
+  const DISPLAY_MODE = Object.freeze({
+    BOTH: 'both',
+    VOXELS_ONLY: 'voxels',
+    COLLISION_ONLY: 'collision'
+  });
+
+  // Base cyan (#38c8ff) with Minecraft vanilla directional shading multipliers
+  const VOXEL_BASE_R = 0.22;
+  const VOXEL_BASE_G = 0.78;
+  const VOXEL_BASE_B = 1.00;
+  const SHADE_TOP = 1.00;
+  const SHADE_BOTTOM = 0.50;
+  const SHADE_NS = 0.80;
+  const SHADE_EW = 0.60;
+
+  function setGeometryAttr(geom, name, attr) {
+    if (typeof geom.setAttribute === 'function') geom.setAttribute(name, attr);
+    else if (typeof geom.addAttribute === 'function') geom.addAttribute(name, attr);
+  }
+
+  function hasVoxelInTileOrGrid(grid, tile, lx, ly, lz, vx, vy, vz) {
+    if (lx >= 0 && lx < 32 && ly >= 0 && ly < 32 && lz >= 0 && lz < 32) {
+      const idx = (ly << 10) | (lz << 5) | lx;
+      const word = idx >>> 6;
+      const bit = idx & 63;
+      const slot = (word << 1) + (bit >= 32 ? 1 : 0);
+      return (tile.bits[slot] & ((1 << (bit & 31)) >>> 0)) !== 0;
+    }
+    return grid.hasVoxel(vx, vy, vz);
+  }
+
+  function buildVoxelSurfaceGeometry(grid, cellsPerBlock, THREE) {
+    if (!grid || grid.totalOccupied === 0) return null;
+    const scale = 16.0 / cellsPerBlock;
+    const tiles = grid.getSortedTiles();
+
+    const posList = [];
+    const normList = [];
+    const colList = [];
+    const idxList = [];
+    let vertCount = 0;
+
+    function pushQuad(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3, nx, ny, nz, shade) {
+      const r = VOXEL_BASE_R * shade;
+      const g = VOXEL_BASE_G * shade;
+      const b = VOXEL_BASE_B * shade;
+      posList.push(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+      normList.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      colList.push(r, g, b, r, g, b, r, g, b, r, g, b);
+      idxList.push(vertCount, vertCount + 1, vertCount + 2, vertCount, vertCount + 2, vertCount + 3);
+      vertCount += 4;
+    }
+
+    for (let ti = 0; ti < tiles.length; ti++) {
+      const tile = tiles[ti];
+      const baseVx = tile.tileX << 5;
+      const baseVy = tile.tileY << 5;
+      const baseVz = tile.tileZ << 5;
+      const bits = tile.bits;
+      for (let w = 0; w < 512; w++) {
+        for (let half = 0; half < 2; half++) {
+          let word = bits[(w << 1) | half];
+          while (word !== 0) {
+            const lsb = word & -word;
+            const tz = 31 - Math.clz32(lsb);
+            word = (word ^ lsb) >>> 0;
+            const idx = (w << 6) + (half << 5) + tz;
+            const lx = idx & 31;
+            const lz = (idx >>> 5) & 31;
+            const ly = idx >>> 10;
+            const vx = baseVx + lx;
+            const vy = baseVy + ly;
+            const vz = baseVz + lz;
+
+            const x0 = vx * scale, x1 = (vx + 1) * scale;
+            const y0 = vy * scale, y1 = (vy + 1) * scale;
+            const z0 = vz * scale, z1 = (vz + 1) * scale;
+
+            // +X face (CCW outward)
+            if (!hasVoxelInTileOrGrid(grid, tile, lx + 1, ly, lz, vx + 1, vy, vz)) {
+              pushQuad(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, 1, 0, 0, SHADE_EW);
+            }
+            // -X face
+            if (!hasVoxelInTileOrGrid(grid, tile, lx - 1, ly, lz, vx - 1, vy, vz)) {
+              pushQuad(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, -1, 0, 0, SHADE_EW);
+            }
+            // +Y face
+            if (!hasVoxelInTileOrGrid(grid, tile, lx, ly + 1, lz, vx, vy + 1, vz)) {
+              pushQuad(x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0, 0, 1, 0, SHADE_TOP);
+            }
+            // -Y face
+            if (!hasVoxelInTileOrGrid(grid, tile, lx, ly - 1, lz, vx, vy - 1, vz)) {
+              pushQuad(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1, 0, -1, 0, SHADE_BOTTOM);
+            }
+            // +Z face
+            if (!hasVoxelInTileOrGrid(grid, tile, lx, ly, lz + 1, vx, vy, vz + 1)) {
+              pushQuad(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, 0, 0, 1, SHADE_NS);
+            }
+            // -Z face
+            if (!hasVoxelInTileOrGrid(grid, tile, lx, ly, lz - 1, vx, vy, vz - 1)) {
+              pushQuad(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, 0, 0, -1, SHADE_NS);
+            }
+          }
+        }
+      }
+    }
+
+    if (vertCount === 0) return null;
+    const geom = new THREE.BufferGeometry();
+    const positions = new Float32Array(posList);
+    const normals = new Float32Array(normList);
+    const colors = new Float32Array(colList);
+    const indices = vertCount > 65535 ? new Uint32Array(idxList) : new Uint16Array(idxList);
+    setGeometryAttr(geom, 'position', new THREE.BufferAttribute(positions, 3));
+    setGeometryAttr(geom, 'normal', new THREE.BufferAttribute(normals, 3));
+    setGeometryAttr(geom, 'color', new THREE.BufferAttribute(colors, 3));
+    if (typeof geom.setIndex === 'function') {
+      geom.setIndex(new THREE.BufferAttribute(indices, 1));
+    }
+    if (typeof geom.computeBoundingSphere === 'function') geom.computeBoundingSphere();
+    return geom;
+  }
+
+  function pushBoxEdges(out, offset, x0, y0, z0, x1, y1, z1) {
+    let o = offset;
+    // Bottom rectangle (y0)
+    out[o++] = x0; out[o++] = y0; out[o++] = z0; out[o++] = x1; out[o++] = y0; out[o++] = z0;
+    out[o++] = x1; out[o++] = y0; out[o++] = z0; out[o++] = x1; out[o++] = y0; out[o++] = z1;
+    out[o++] = x1; out[o++] = y0; out[o++] = z1; out[o++] = x0; out[o++] = y0; out[o++] = z1;
+    out[o++] = x0; out[o++] = y0; out[o++] = z1; out[o++] = x0; out[o++] = y0; out[o++] = z0;
+    // Top rectangle (y1)
+    out[o++] = x0; out[o++] = y1; out[o++] = z0; out[o++] = x1; out[o++] = y1; out[o++] = z0;
+    out[o++] = x1; out[o++] = y1; out[o++] = z0; out[o++] = x1; out[o++] = y1; out[o++] = z1;
+    out[o++] = x1; out[o++] = y1; out[o++] = z1; out[o++] = x0; out[o++] = y1; out[o++] = z1;
+    out[o++] = x0; out[o++] = y1; out[o++] = z1; out[o++] = x0; out[o++] = y1; out[o++] = z0;
+    // 4 vertical edges
+    out[o++] = x0; out[o++] = y0; out[o++] = z0; out[o++] = x0; out[o++] = y1; out[o++] = z0;
+    out[o++] = x1; out[o++] = y0; out[o++] = z0; out[o++] = x1; out[o++] = y1; out[o++] = z0;
+    out[o++] = x1; out[o++] = y0; out[o++] = z1; out[o++] = x1; out[o++] = y1; out[o++] = z1;
+    out[o++] = x0; out[o++] = y0; out[o++] = z1; out[o++] = x0; out[o++] = y1; out[o++] = z1;
+    return o;
+  }
+
+  function buildCollisionWireframeGeometry(boxes, cellsPerBlock, THREE) {
+    if (!boxes || boxes.length === 0) return null;
+    const scale = 16.0 / cellsPerBlock;
+    const positions = new Float32Array(boxes.length * 72);
+    let o = 0;
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      o = pushBoxEdges(
+        positions, o,
+        b.minVx * scale, b.minVy * scale, b.minVz * scale,
+        (b.maxVx + 1) * scale, (b.maxVy + 1) * scale, (b.maxVz + 1) * scale
+      );
+    }
+    const geom = new THREE.BufferGeometry();
+    setGeometryAttr(geom, 'position', new THREE.BufferAttribute(positions, 3));
+    if (typeof geom.computeBoundingSphere === 'function') geom.computeBoundingSphere();
+    return geom;
+  }
+
+  function buildBlockBoundsGeometry(blockSlices, THREE) {
+    if (!blockSlices || blockSlices.length === 0) return null;
+    const positions = new Float32Array(blockSlices.length * 72);
+    let o = 0;
+    for (let i = 0; i < blockSlices.length; i++) {
+      const s = blockSlices[i];
+      const bx = s[0] * 16.0, by = s[1] * 16.0, bz = s[2] * 16.0;
+      o = pushBoxEdges(positions, o, bx, by, bz, bx + 16.0, by + 16.0, bz + 16.0);
+    }
+    const geom = new THREE.BufferGeometry();
+    setGeometryAttr(geom, 'position', new THREE.BufferAttribute(positions, 3));
+    if (typeof geom.computeBoundingSphere === 'function') geom.computeBoundingSphere();
+    return geom;
+  }
+
+  // =========================================================================
+  // 3. Thin Blockbench Adapter (non-Undo Three.js overlay, UI, strict .dispose())
   // =========================================================================
 
   function defaultEnv() {
@@ -1303,25 +1620,101 @@
       Plugin: typeof Plugin !== 'undefined' ? Plugin : null,
       Action: typeof Action !== 'undefined' ? Action : null,
       MenuBar: typeof MenuBar !== 'undefined' ? MenuBar : null,
+      Panel: typeof Panel !== 'undefined' ? Panel : null,
       Blockbench: typeof Blockbench !== 'undefined' ? Blockbench : null,
       Group: typeof Group !== 'undefined' ? Group : null,
       Cube: typeof Cube !== 'undefined' ? Cube : null,
       Timeline: typeof Timeline !== 'undefined' ? Timeline : null,
+      Modes: typeof Modes !== 'undefined' ? Modes : null,
+      Animator: typeof Animator !== 'undefined' ? Animator : null,
       Canvas: typeof Canvas !== 'undefined' ? Canvas : null,
-      THREE: typeof THREE !== 'undefined' ? THREE : null
+      THREE: typeof THREE !== 'undefined' ? THREE : null,
+      document: typeof document !== 'undefined' ? document : null,
+      requestAnimationFrame: typeof requestAnimationFrame === 'function' ? requestAnimationFrame.bind(globalThis) : null,
+      cancelAnimationFrame: typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame.bind(globalThis) : null
     };
   }
+
+  const PANEL_STYLE_ID = 'cubic_voxel_preview_style';
+  const PANEL_CSS = [
+    '.cvp-panel { padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 7px; color: var(--color-text, #ddd); }',
+    '.cvp-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }',
+    '.cvp-row label { flex: 0 0 auto; opacity: 0.9; user-select: none; }',
+    '.cvp-row select { flex: 1 1 auto; min-width: 0; max-width: 168px; background: var(--color-back, #1f2228); color: var(--color-text, #eee); border: 1px solid var(--color-border, #383c44); padding: 2px 5px; border-radius: 2px; font-size: 12px; }',
+    '.cvp-check { display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }',
+    '.cvp-check input[type="checkbox"] { margin: 0; cursor: pointer; }',
+    '.cvp-stats { margin-top: 2px; padding: 7px 8px; background: var(--color-back, #1b1e23); border: 1px solid var(--color-border, #383c44); border-radius: 3px; display: flex; flex-direction: column; gap: 4px; }',
+    '.cvp-stat-row { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; }',
+    '.cvp-stat-label { opacity: 0.72; }',
+    '.cvp-stat-val { font-family: monospace; font-weight: 600; color: var(--color-light, #f5f5f5); }'
+  ].join('\n');
+
+  const FILL_MODE_NAMES = Object.freeze({
+    [FILL_MODE.THIN_SAFE_CENTER]: 'THIN_SAFE_CENTER',
+    [FILL_MODE.CENTER_SAMPLE]: 'CENTER_SAMPLE',
+    [FILL_MODE.CONSERVATIVE]: 'CONSERVATIVE'
+  });
 
   function createPreviewController(env) {
     let enabled = false;
     let cellsPerBlock = 16;
     let fillMode = FILL_MODE.THIN_SAFE_CENTER;
     let placementKey = 'ENTITY_ORIGIN';
+    let displayMode = DISPLAY_MODE.BOTH;
+    let showBlockBounds = true;
+    let hideOriginal = false;
+
     let overlayGroup = null;
     const allocatedGeometries = [];
     const allocatedMaterials = [];
+    const savedMeshVisibility = new Map();
     const boundEvents = [];
     let toggleAction = null;
+    let panel = null;
+    let styleEl = null;
+    let uiRefs = null;
+    let rafId = null;
+    let lastSummary = null;
+    let lastPoseState = 'Rest';
+
+    function cancelScheduledRefresh() {
+      if (rafId !== null) {
+        if (env.cancelAnimationFrame) env.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    }
+
+    function restoreOriginalVisibility() {
+      if (savedMeshVisibility.size === 0) return;
+      for (const [mesh, prevVisible] of savedMeshVisibility.entries()) {
+        if (mesh) mesh.visible = prevVisible;
+      }
+      savedMeshVisibility.clear();
+    }
+
+    function applyOriginalVisibility() {
+      if (!enabled || !hideOriginal) {
+        restoreOriginalVisibility();
+        return;
+      }
+      const cubes = env.Cube && Array.isArray(env.Cube.all) ? env.Cube.all : [];
+      const activeMeshes = new Set();
+      for (let i = 0; i < cubes.length; i++) {
+        const c = cubes[i];
+        if (!c || !c.mesh) continue;
+        activeMeshes.add(c.mesh);
+        if (!savedMeshVisibility.has(c.mesh)) {
+          savedMeshVisibility.set(c.mesh, c.mesh.visible);
+        }
+        c.mesh.visible = false;
+      }
+      for (const [mesh, prevVisible] of Array.from(savedMeshVisibility.entries())) {
+        if (!activeMeshes.has(mesh)) {
+          if (mesh) mesh.visible = prevVisible;
+          savedMeshVisibility.delete(mesh);
+        }
+      }
+    }
 
     function disposeOverlay() {
       if (overlayGroup && env.Canvas && env.Canvas.scene && typeof env.Canvas.scene.remove === 'function') {
@@ -1338,43 +1731,146 @@
       overlayGroup = null;
     }
 
+    function syncPanelUI() {
+      if (!uiRefs) return;
+      uiRefs.enabled.checked = enabled;
+      uiRefs.resolution.value = String(cellsPerBlock);
+      uiRefs.fillMode.value = FILL_MODE_NAMES[fillMode] || 'THIN_SAFE_CENTER';
+      uiRefs.placement.value = placementKey;
+      uiRefs.displayMode.value = displayMode;
+      uiRefs.blockBounds.checked = showBlockBounds;
+      uiRefs.hideOriginal.checked = hideOriginal;
+
+      if (enabled && lastSummary) {
+        uiRefs.statVoxels.textContent = String(lastSummary.occupiedVoxelCount);
+        uiRefs.statBoxes.textContent = String(lastSummary.boxCount);
+        uiRefs.statBlocks.textContent = String(lastSummary.blockSliceCount);
+        uiRefs.statHash.textContent = lastSummary.geometryHash;
+        uiRefs.statPose.textContent = lastPoseState;
+      } else {
+        uiRefs.statVoxels.textContent = '-';
+        uiRefs.statBoxes.textContent = '-';
+        uiRefs.statBlocks.textContent = '-';
+        uiRefs.statHash.textContent = '-';
+        uiRefs.statPose.textContent = enabled ? lastPoseState : 'Off';
+      }
+    }
+
     function rebuildOverlay() {
+      cancelScheduledRefresh();
       disposeOverlay();
-      if (!enabled || !env.THREE || !env.Canvas || !env.Canvas.scene) return null;
+      if (!enabled || !env.THREE || !env.Canvas || !env.Canvas.scene) {
+        restoreOriginalVisibility();
+        lastSummary = null;
+        lastPoseState = 'Rest';
+        syncPanelUI();
+        return null;
+      }
+
       const groups = env.Group && Array.isArray(env.Group.all) ? env.Group.all : [];
       const cubes = env.Cube && Array.isArray(env.Cube.all) ? env.Cube.all : [];
-      const rigDef = buildRigFromBlockbenchScene(groups, cubes, placementKey, false);
-      const grid = rasterizeRig(rigDef, null, cellsPerBlock, fillMode);
+      const pl = PLACEMENTS[placementKey] || PLACEMENTS.ENTITY_ORIGIN;
+      const { rigDef, groupToBoneName } = buildSceneRig(groups, cubes, pl, false);
+      const livePose = extractLivePoseFromBlockbench(groups, env, groupToBoneName);
+      const grid = rasterizeRig(rigDef, livePose, cellsPerBlock, fillMode);
       const summary = buildColliderSummary(grid, cellsPerBlock, fillMode);
+
+      lastSummary = summary;
+      if (livePose && livePose.animatedBoneCount > 0) {
+        lastPoseState = 'Animated (' + livePose.animatedBoneCount + ' bone' + (livePose.animatedBoneCount === 1 ? '' : 's') + ')';
+      } else {
+        lastPoseState = 'Rest';
+      }
 
       const grp = new env.THREE.Group();
       grp.name = 'cubic_voxel_preview_overlay';
-      const mat = new env.THREE.MeshBasicMaterial({
-        color: 0x33ccff,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.45,
-        depthWrite: false
-      });
-      allocatedMaterials.push(mat);
-
-      const scaleToBB = 16.0 / cellsPerBlock;
-      for (const b of summary.boxes) {
-        const sx = (b.maxVx - b.minVx + 1) * scaleToBB;
-        const sy = (b.maxVy - b.minVy + 1) * scaleToBB;
-        const sz = (b.maxVz - b.minVz + 1) * scaleToBB;
-        const geom = new env.THREE.BoxGeometry(sx, sy, sz);
-        allocatedGeometries.push(geom);
-        const mesh = new env.THREE.Mesh(geom, mat);
-        const cx = ((b.minVx + b.maxVx + 1) * 0.5) * scaleToBB;
-        const cy = ((b.minVy + b.maxVy + 1) * 0.5) * scaleToBB;
-        const cz = ((b.minVz + b.maxVz + 1) * 0.5) * scaleToBB;
-        mesh.position.set(-cx, cy, cz);
-        grp.add(mesh);
+      // Offset world-aligned block placement back onto Blockbench's [-8..+8, 0..16, -8..+8] origin grid
+      const offX = (-pl.tx * 16.0) + 0;
+      const offY = (-(pl.ty + pl.py) * 16.0) + 0;
+      const offZ = (-pl.tz * 16.0) + 0;
+      if (grp.position && typeof grp.position.set === 'function') {
+        grp.position.set(offX, offY, offZ);
       }
+
+      // 1. Unified voxel surface mesh (1 draw call)
+      if (displayMode === DISPLAY_MODE.BOTH || displayMode === DISPLAY_MODE.VOXELS_ONLY) {
+        const voxelGeom = buildVoxelSurfaceGeometry(grid, cellsPerBlock, env.THREE);
+        if (voxelGeom) {
+          const voxelMat = new env.THREE.MeshBasicMaterial({
+            vertexColors: true,
+            transparent: true,
+            opacity: hideOriginal ? 0.90 : 0.62,
+            depthWrite: true,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1
+          });
+          allocatedGeometries.push(voxelGeom);
+          allocatedMaterials.push(voxelMat);
+          const voxelMesh = new env.THREE.Mesh(voxelGeom, voxelMat);
+          voxelMesh.name = 'cubic_voxel_surface';
+          voxelMesh.renderOrder = 1;
+          grp.add(voxelMesh);
+        }
+      }
+
+      // 2. Unified 3D greedy collision wireframe (1 draw call)
+      if ((displayMode === DISPLAY_MODE.BOTH || displayMode === DISPLAY_MODE.COLLISION_ONLY)
+          && env.THREE.LineSegments && env.THREE.LineBasicMaterial) {
+        const wireGeom = buildCollisionWireframeGeometry(summary.boxes, cellsPerBlock, env.THREE);
+        if (wireGeom) {
+          const wireMat = new env.THREE.LineBasicMaterial({
+            color: 0xffaa22,
+            transparent: true,
+            opacity: 0.95,
+            depthWrite: false
+          });
+          allocatedGeometries.push(wireGeom);
+          allocatedMaterials.push(wireMat);
+          const wireLines = new env.THREE.LineSegments(wireGeom, wireMat);
+          wireLines.name = 'cubic_collision_wireframe';
+          wireLines.renderOrder = 2;
+          grp.add(wireLines);
+        }
+      }
+
+      // 3. Optional occupied block bounds wireframe (1 draw call)
+      if (showBlockBounds && env.THREE.LineSegments && env.THREE.LineBasicMaterial) {
+        const boundsGeom = buildBlockBoundsGeometry(summary.blockSlices, env.THREE);
+        if (boundsGeom) {
+          const boundsMat = new env.THREE.LineBasicMaterial({
+            color: 0x55ee88,
+            transparent: true,
+            opacity: 0.65,
+            depthWrite: false
+          });
+          allocatedGeometries.push(boundsGeom);
+          allocatedMaterials.push(boundsMat);
+          const boundsLines = new env.THREE.LineSegments(boundsGeom, boundsMat);
+          boundsLines.name = 'cubic_block_bounds';
+          boundsLines.renderOrder = 3;
+          grp.add(boundsLines);
+        }
+      }
+
       overlayGroup = grp;
       env.Canvas.scene.add(grp);
+      applyOriginalVisibility();
+      syncPanelUI();
       return summary;
+    }
+
+    function scheduleRefresh() {
+      if (!enabled) return;
+      if (typeof env.requestAnimationFrame === 'function') {
+        if (rafId !== null) return;
+        rafId = env.requestAnimationFrame(() => {
+          rafId = null;
+          if (enabled) rebuildOverlay();
+        });
+      } else {
+        rebuildOverlay();
+      }
     }
 
     function on(eventName, handler) {
@@ -1385,17 +1881,225 @@
     }
 
     function registerListeners() {
-      const refresh = () => { if (enabled) rebuildOverlay(); };
-      const onProjectSwitch = () => { disposeOverlay(); if (enabled) rebuildOverlay(); };
-      on('update_selection', refresh);
-      on('finish_edit', refresh);
-      on('set_timeline_time', refresh);
+      const onRefresh = () => scheduleRefresh();
+      const onProjectSwitch = () => {
+        cancelScheduledRefresh();
+        restoreOriginalVisibility();
+        disposeOverlay();
+        if (enabled) rebuildOverlay();
+        else { lastSummary = null; syncPanelUI(); }
+      };
+      const onProjectClose = () => {
+        cancelScheduledRefresh();
+        restoreOriginalVisibility();
+        disposeOverlay();
+        lastSummary = null;
+        lastPoseState = 'Rest';
+        syncPanelUI();
+      };
+      on('display_animation_frame', onRefresh);
+      on('display_default_pose', onRefresh);
+      on('finish_edit', onRefresh);
+      on('update_selection', onRefresh);
+      on('select_mode', onRefresh);
+      on('select_animation', onRefresh);
       on('select_project', onProjectSwitch);
-      on('close_project', disposeOverlay);
+      on('close_project', onProjectClose);
+    }
+
+    function attachPanel() {
+      const doc = env.document;
+      if (!env.Panel || typeof env.Panel !== 'function' || !doc) return;
+      if (doc.head && !doc.getElementById(PANEL_STYLE_ID)) {
+        styleEl = doc.createElement('style');
+        styleEl.id = PANEL_STYLE_ID;
+        styleEl.textContent = PANEL_CSS;
+        doc.head.appendChild(styleEl);
+      }
+
+      panel = new env.Panel('cubic_voxel_preview', {
+        id: 'cubic_voxel_preview',
+        name: 'Cubic Voxel Preview',
+        icon: 'view_in_ar',
+        default_side: 'right',
+        default_position: {
+          slot: 'right_bar',
+          float_position: [0, 0],
+          float_size: [280, 400],
+          height: 360
+        },
+        condition: { modes: ['edit', 'animate', 'pose', 'paint', 'display'] }
+      });
+
+      if (!panel || !panel.node) return;
+
+      const root = doc.createElement('div');
+      root.className = 'cvp-panel';
+
+      function makeCheckbox(id, labelText, initial, onChange) {
+        const wrap = doc.createElement('label');
+        wrap.className = 'cvp-check';
+        const input = doc.createElement('input');
+        input.type = 'checkbox';
+        input.id = id;
+        input.checked = initial;
+        input.addEventListener('change', () => onChange(input.checked));
+        const span = doc.createElement('span');
+        span.textContent = labelText;
+        wrap.appendChild(input);
+        wrap.appendChild(span);
+        root.appendChild(wrap);
+        return input;
+      }
+
+      function makeSelect(id, labelText, options, initial, onChange) {
+        const row = doc.createElement('div');
+        row.className = 'cvp-row';
+        const label = doc.createElement('label');
+        label.htmlFor = id;
+        label.textContent = labelText;
+        const select = doc.createElement('select');
+        select.id = id;
+        for (const [val, text] of options) {
+          const opt = doc.createElement('option');
+          opt.value = val;
+          opt.textContent = text;
+          select.appendChild(opt);
+        }
+        select.value = initial;
+        select.addEventListener('change', () => onChange(select.value));
+        row.appendChild(label);
+        row.appendChild(select);
+        root.appendChild(row);
+        return select;
+      }
+
+      const enabledEl = makeCheckbox('cvp-enabled', 'Enable Voxel Preview', enabled, (v) => {
+        enabled = v;
+        if (enabled) rebuildOverlay();
+        else { cancelScheduledRefresh(); restoreOriginalVisibility(); disposeOverlay(); lastSummary = null; syncPanelUI(); }
+      });
+
+      const resEl = makeSelect('cvp-resolution', 'Resolution', [
+        ['16', '1/16 (SUB_16)'],
+        ['8', '1/8 (SUB_8)'],
+        ['4', '1/4 (SUB_4)'],
+        ['2', '1/2 (SUB_2)'],
+        ['1', '1/1 (BLOCK_1)']
+      ], String(cellsPerBlock), (v) => {
+        cellsPerBlock = Number(v) || 16;
+        if (enabled) rebuildOverlay(); else syncPanelUI();
+      });
+
+      const fillEl = makeSelect('cvp-fill-mode', 'Fill Mode', [
+        ['THIN_SAFE_CENTER', 'THIN_SAFE_CENTER'],
+        ['CENTER_SAMPLE', 'CENTER_SAMPLE'],
+        ['CONSERVATIVE', 'CONSERVATIVE']
+      ], FILL_MODE_NAMES[fillMode], (v) => {
+        if (v in FILL_MODE) fillMode = FILL_MODE[v];
+        if (enabled) rebuildOverlay(); else syncPanelUI();
+      });
+
+      const placementEl = makeSelect('cvp-placement', 'Placement', [
+        ['ENTITY_ORIGIN', 'ENTITY_ORIGIN'],
+        ['BLOCK_NORTH', 'BLOCK_NORTH'],
+        ['BLOCK_SOUTH', 'BLOCK_SOUTH'],
+        ['BLOCK_EAST', 'BLOCK_EAST'],
+        ['BLOCK_WEST', 'BLOCK_WEST'],
+        ['GECKOLIB_BLOCK_UP', 'GECKOLIB_BLOCK_UP'],
+        ['GECKOLIB_BLOCK_DOWN', 'GECKOLIB_BLOCK_DOWN'],
+        ['BLOCK_CENTER_UP', 'BLOCK_CENTER_UP'],
+        ['BLOCK_CENTER_DOWN', 'BLOCK_CENTER_DOWN']
+      ], placementKey, (v) => {
+        if (v in PLACEMENTS) placementKey = v;
+        if (enabled) rebuildOverlay(); else syncPanelUI();
+      });
+
+      const displayEl = makeSelect('cvp-display-mode', 'Display Mode', [
+        [DISPLAY_MODE.BOTH, 'Voxels + Collision'],
+        [DISPLAY_MODE.VOXELS_ONLY, 'Voxels Only'],
+        [DISPLAY_MODE.COLLISION_ONLY, 'Collision Wireframe Only']
+      ], displayMode, (v) => {
+        displayMode = v;
+        if (enabled) rebuildOverlay(); else syncPanelUI();
+      });
+
+      const boundsEl = makeCheckbox('cvp-block-bounds', 'Show Block Bounds', showBlockBounds, (v) => {
+        showBlockBounds = v;
+        if (enabled) rebuildOverlay(); else syncPanelUI();
+      });
+
+      const hideEl = makeCheckbox('cvp-hide-original', 'Hide Original Model', hideOriginal, (v) => {
+        hideOriginal = v;
+        if (enabled) rebuildOverlay();
+        else { restoreOriginalVisibility(); syncPanelUI(); }
+      });
+
+      const stats = doc.createElement('div');
+      stats.className = 'cvp-stats';
+      function makeStat(id, labelText) {
+        const row = doc.createElement('div');
+        row.className = 'cvp-stat-row';
+        const l = doc.createElement('span');
+        l.className = 'cvp-stat-label';
+        l.textContent = labelText;
+        const v = doc.createElement('span');
+        v.className = 'cvp-stat-val';
+        v.id = id;
+        v.textContent = '-';
+        row.appendChild(l);
+        row.appendChild(v);
+        stats.appendChild(row);
+        return v;
+      }
+
+      const statVoxels = makeStat('cvp-stat-voxels', 'Occupied Voxels');
+      const statBoxes = makeStat('cvp-stat-boxes', '3D Greedy Boxes');
+      const statBlocks = makeStat('cvp-stat-blocks', 'Occupied Blocks');
+      const statHash = makeStat('cvp-stat-hash', 'geometryHash');
+      const statPose = makeStat('cvp-stat-pose', 'Mode / Pose');
+      root.appendChild(stats);
+
+      panel.node.appendChild(root);
+      uiRefs = {
+        enabled: enabledEl,
+        resolution: resEl,
+        fillMode: fillEl,
+        placement: placementEl,
+        displayMode: displayEl,
+        blockBounds: boundsEl,
+        hideOriginal: hideEl,
+        statVoxels,
+        statBoxes,
+        statBlocks,
+        statHash,
+        statPose
+      };
+      syncPanelUI();
+    }
+
+    function attachAction() {
+      if (env.Action && typeof env.Action === 'function') {
+        toggleAction = new env.Action('cubic_voxel_preview_toggle', {
+          name: 'Toggle Cubic Voxel Preview',
+          description: 'Preview Cubic Lib voxel occupancy and collision boxes without modifying project undo history',
+          icon: 'view_in_ar',
+          click() {
+            enabled = !enabled;
+            if (enabled) rebuildOverlay();
+            else { cancelScheduledRefresh(); restoreOriginalVisibility(); disposeOverlay(); lastSummary = null; syncPanelUI(); }
+          }
+        });
+        if (env.MenuBar && typeof env.MenuBar.addAction === 'function') {
+          env.MenuBar.addAction(toggleAction, 'view');
+        }
+      }
     }
 
     function unload() {
       enabled = false;
+      cancelScheduledRefresh();
+      restoreOriginalVisibility();
       disposeOverlay();
       if (env.Blockbench && typeof env.Blockbench.removeListener === 'function') {
         for (const [ev, fn] of boundEvents) {
@@ -1407,38 +2111,67 @@
         toggleAction.delete();
       }
       toggleAction = null;
-    }
-
-    function attachAction() {
-      if (env.Action && typeof env.Action === 'function') {
-        toggleAction = new env.Action('cubic_voxel_preview_toggle', {
-          name: 'Toggle Cubic Voxel Preview',
-          description: 'Preview Cubic Lib voxel collision grid without modifying project undo history',
-          icon: 'view_in_ar',
-          click() {
-            enabled = !enabled;
-            if (enabled) rebuildOverlay(); else disposeOverlay();
-          }
-        });
-        if (env.MenuBar && typeof env.MenuBar.addAction === 'function') {
-          env.MenuBar.addAction(toggleAction, 'view');
-        }
+      if (panel && typeof panel.delete === 'function') {
+        panel.delete();
       }
+      panel = null;
+      uiRefs = null;
+      if (styleEl && styleEl.parentNode) {
+        styleEl.parentNode.removeChild(styleEl);
+      }
+      styleEl = null;
+      lastSummary = null;
     }
 
     return {
-      setEnabled(v) { enabled = !!v; return enabled ? rebuildOverlay() : (disposeOverlay(), null); },
+      setEnabled(v) {
+        enabled = !!v;
+        if (enabled) return rebuildOverlay();
+        cancelScheduledRefresh();
+        restoreOriginalVisibility();
+        disposeOverlay();
+        lastSummary = null;
+        syncPanelUI();
+        return null;
+      },
       isEnabled() { return enabled; },
-      setResolution(n) { cellsPerBlock = n; if (enabled) return rebuildOverlay(); return null; },
-      setFillMode(m) { fillMode = m; if (enabled) return rebuildOverlay(); return null; },
-      setPlacement(p) { placementKey = p; if (enabled) return rebuildOverlay(); return null; },
+      setResolution(n) { cellsPerBlock = n; return enabled ? rebuildOverlay() : (syncPanelUI(), null); },
+      getResolution() { return cellsPerBlock; },
+      setFillMode(m) {
+        fillMode = typeof m === 'string' && m in FILL_MODE ? FILL_MODE[m] : m;
+        return enabled ? rebuildOverlay() : (syncPanelUI(), null);
+      },
+      getFillMode() { return fillMode; },
+      setPlacement(p) {
+        if (p in PLACEMENTS) placementKey = p;
+        return enabled ? rebuildOverlay() : (syncPanelUI(), null);
+      },
+      getPlacement() { return placementKey; },
+      setDisplayMode(m) { displayMode = m; return enabled ? rebuildOverlay() : (syncPanelUI(), null); },
+      getDisplayMode() { return displayMode; },
+      setShowBlockBounds(v) { showBlockBounds = !!v; return enabled ? rebuildOverlay() : (syncPanelUI(), null); },
+      getShowBlockBounds() { return showBlockBounds; },
+      setHideOriginal(v) {
+        hideOriginal = !!v;
+        if (enabled) return rebuildOverlay();
+        restoreOriginalVisibility();
+        syncPanelUI();
+        return null;
+      },
+      getHideOriginal() { return hideOriginal; },
+      getLastSummary() { return lastSummary; },
+      getLastPoseState() { return lastPoseState; },
+      getOverlayGroup() { return overlayGroup; },
       rebuildOverlay,
+      scheduleRefresh,
       disposeOverlay,
       registerListeners,
       attachAction,
+      attachPanel,
       unload,
       activeGeometryCount() { return allocatedGeometries.length; },
       activeMaterialCount() { return allocatedMaterials.length; },
+      hiddenOriginalCount() { return savedMeshVisibility.size; },
       boundEventCount() { return boundEvents.length; }
     };
   }
@@ -1449,14 +2182,17 @@
     env.Plugin.register('cubic_voxel_preview', {
       title: 'Cubic Voxel Preview',
       author: 'KURONAMI333',
-      description: 'Live voxel collision grid & 3D greedy box preview matching Cubic Lib v1.2.0',
+      description: 'Live voxel occupancy, 3D greedy collision boxes, and block bounds preview matching Cubic Lib.',
       icon: 'view_in_ar',
-      version: '1.2.0',
+      version: '1.2.1',
+      min_version: '4.8.0',
       variant: 'both',
+      tags: ['Minecraft: Java Edition', 'Minecraft: Bedrock Edition'],
       onload() {
         controller = createPreviewController(env);
         controller.registerListeners();
         controller.attachAction();
+        controller.attachPanel();
       },
       onunload() {
         if (controller) {
@@ -1471,15 +2207,21 @@
   }
 
   return {
-    VERSION: '1.2.0',
+    VERSION: '1.2.1',
     FILL_MODE,
+    DISPLAY_MODE,
     PLACEMENTS,
+    defaultEnv,
     buildRigFromGeoJson,
     buildRigFromBlockbenchScene,
+    extractLivePoseFromBlockbench,
     parseAnimationsJson,
     evaluateAnimation,
     rasterizeRig,
     buildColliderSummary,
+    buildVoxelSurfaceGeometry,
+    buildCollisionWireframeGeometry,
+    buildBlockBoundsGeometry,
     createPreviewController,
     registerBlockbenchPlugin
   };
