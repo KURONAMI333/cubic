@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.DynamicTexture;
@@ -24,6 +25,7 @@ public final class TextureSampler {
     private static final int MAX_CACHE_ENTRIES = 256;
     private static final int MAX_TEXTURE_DIM = 4096;
     private static final VoxelTexture MISSING_SENTINEL = VoxelTexture.of(1, 1, new int[] { 0 });
+    private static final AtomicLong CACHE_GENERATION = new AtomicLong();
 
     private static final Map<Identifier, VoxelTexture> CACHE = Collections.synchronizedMap(
             new LinkedHashMap<Identifier, VoxelTexture>(64, 0.75f, true) {
@@ -132,10 +134,20 @@ public final class TextureSampler {
     }
 
     /**
+     * Returns the monotonically increasing cache generation counter incremented on each
+     * {@link #clearCache()} call. Downstream caches can poll this to invalidate on resource reload
+     * without introducing compile/load dependencies from {@code client.v1} into optional compat modules.
+     */
+    public static long cacheGeneration() {
+        return CACHE_GENERATION.get();
+    }
+
+    /**
      * Evicts all cached textures. Automatically invoked on client resource reloads ({@code F3+T}).
      */
     public static void clearCache() {
         CACHE.clear();
+        CACHE_GENERATION.incrementAndGet();
     }
 
     private static VoxelTexture extractTexture(NativeImage image) {

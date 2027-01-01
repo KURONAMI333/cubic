@@ -78,14 +78,37 @@ public final class CubicClientModels {
         if (cached != null) {
             return cached;
         }
+        VoxelRigDef rig = buildRig(geoId, textureId, placement, uvMode, detectEmissive);
+        if (rig == null) {
+            return null;
+        }
+        CACHE.put(key, rig);
+        return rig;
+    }
+
+    /**
+     * Builds an uncached visual {@link VoxelRigDef} for per-frame dynamic placements (for example
+     * interpolated entity yaw or world-snapped offsets). The underlying texture and Bedrock geometry
+     * lookups still use their own caches, and the result is not inserted into the LRU cache so
+     * dynamic keys cannot evict stable model entries.
+     */
+    public static VoxelRigDef buildRig(
+            ResourceLocation geoId,
+            ResourceLocation textureId,
+            ModelPlacement placement,
+            UvCompatibilityMode uvMode,
+            boolean detectEmissive) {
+        Objects.requireNonNull(geoId, "geoId");
+        Objects.requireNonNull(textureId, "textureId");
+        Objects.requireNonNull(placement, "placement");
+        Objects.requireNonNull(uvMode, "uvMode");
+
         VoxelTexture tex = TextureSampler.read(textureId);
         if (tex == null) {
             return null;
         }
         BlockbenchGeometry geo = CubicModels.loadGeometry(geoId);
-        VoxelRigDef rig = geo.toVoxelRigDef(tex, placement, uvMode, detectEmissive);
-        CACHE.put(key, rig);
-        return rig;
+        return geo.toVoxelRigDef(tex, placement, uvMode, detectEmissive);
     }
 
     /**

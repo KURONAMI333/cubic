@@ -15,6 +15,7 @@ import com.kuronami.cubic.client.v1.ShaderCompat;
 import com.kuronami.cubic.common.v1.CubicModels;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -36,8 +37,13 @@ import software.bernie.geckolib.util.RenderUtils;
  * Drop-in {@link GeoBlockRenderer} replacement supporting both per-bone cubic frame overrides and
  * automatic full/masked world-grid-locked rasterization via {@link #withFullGridLock(GridSpec)}
  * (MC 1.20.1 / GeckoLib 4.8.6).
+ *
+ * <p>Full-grid frames honor the pre-render event result and the render type; hit color, alpha and
+ * packed overlay are not applied to rasterized frames yet.
  */
 public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extends GeoBlockRenderer<T> {
+
+    private static final int MAX_INSTANCES = 256;
 
     private final Map<String, CubicGeoRenderLayer.FrameSupplier> cubicFrames = new LinkedHashMap<>();
     private final GridBaker gridBaker = new GridBaker();
@@ -46,11 +52,20 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
     private PartMask partMask = PartMask.ALL;
     private boolean detectEmissive;
     private boolean buildShadow = true;
-    private VoxelFrame lastFullFrame = VoxelFrame.EMPTY;
+    private final Map<Long, VoxelFrame> lastFullFrames = Collections.synchronizedMap(
+            new LinkedHashMap<Long, VoxelFrame>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Long, VoxelFrame> eldest) {
+                    return size() > MAX_INSTANCES;
+                }
+            }
+    );
     private RigPose currentPose = RigPose.IDENTITY;
     private BakedGeoModel currentModel;
     private boolean posePrepared;
     private VoxelRigDef currentFullRig;
+    private boolean mainPassAllowed = true;
+    private boolean mainPassVisible;
 
     public CubicGeoBlockRenderer(net.minecraft.world.level.block.entity.BlockEntityType<? extends T> type) {
         super(type);
@@ -124,17 +139,65 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
             float blue,
             float alpha) {
         super.preRender(poseStack, animatable, model, bufferSource, buffer, isReRender, partialTick, packedLight, packedOverlay, red, green, blue, alpha);
-        currentModel = model;
-        posePrepared = false;
-        currentFullRig = null;
-        if (fullGridSpec != null && !isReRender) {
-            ResourceLocation geoId = getGeoModel().getModelResource(animatable);
-            ResourceLocation texId = getTextureLocation(animatable);
-            if (geoId != null && texId != null) {
-                currentFullRig = CubicClientModels.loadRig(
-                        geoId, texId, resolvePlacement(animatable), UvCompatibilityMode.GECKOLIB_4, detectEmissive);
+        if (!isReRender) {
+            currentModel = model;
+            posePrepared = false;
+            currentFullRig = null;
+            mainPassVisible = false;
+            if (fullGridSpec != null) {
+                ResourceLocation geoId = getGeoModel().getModelResource(animatable);
+                ResourceLocation texId = getTextureLocation(animatable);
+                if (geoId != null && texId != null) {
+                    currentFullRig = CubicClientModels.loadRig(
+                            geoId, texId, resolvePlacement(animatable), UvCompatibilityMode.GECKOLIB_4, detectEmissive);
+                }
             }
         }
+    }
+
+    @Override
+    public boolean firePreRenderEvent(
+            PoseStack poseStack,
+            BakedGeoModel model,
+            MultiBufferSource bufferSource,
+            float partialTick,
+            int packedLight) {
+        boolean allowed = super.firePreRenderEvent(poseStack, model, bufferSource, partialTick, packedLight);
+        mainPassAllowed = allowed;
+        return allowed;
+    }
+
+    @Override
+    public void actuallyRender(
+            PoseStack poseStack,
+            T animatable,
+            BakedGeoModel model,
+            RenderType renderType,
+            MultiBufferSource bufferSource,
+            VertexConsumer buffer,
+            boolean isReRender,
+            float partialTick,
+            int packedLight,
+            int packedOverlay,
+            float red,
+            float green,
+            float blue,
+            float alpha) {
+        super.actuallyRender(poseStack, animatable, model, renderType, bufferSource, buffer, isReRender, partialTick, packedLight, packedOverlay, red, green, blue, alpha);
+        if (!isReRender) {
+            mainPassVisible = renderType != null;
+        }
+    }
+
+    @Override
+    public void doPostRenderCleanup() {
+        super.doPostRenderCleanup();
+        currentFullRig = null;
+        currentModel = null;
+        posePrepared = false;
+        currentPose = RigPose.IDENTITY;
+        mainPassVisible = false;
+        mainPassAllowed = true;
     }
 
     @Override
@@ -170,7 +233,7 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
         RenderUtils.prepMatrixForBone(poseStack, bone);
         boolean skippedByFullGridLock = currentFullRig != null && isMaskedInRig(currentFullRig, bone.getName());
         CubicGeoRenderLayer.FrameSupplier supplier = cubicFrames.get(bone.getName());
-        VoxelFrame frame = supplier != null && !bone.isHidden()
+        VoxelFrame frame = supplier != null && !bone.isHidden() && !skippedByFullGridLock
                 ? supplier.supply(currentPose, partialTick)
                 : null;
         if (frame != null) {
@@ -200,6 +263,9 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
             float blue,
             float alpha) {
         super.renderFinal(poseStack, animatable, model, bufferSource, buffer, partialTick, packedLight, packedOverlay, red, green, blue, alpha);
+        if (!mainPassAllowed || !mainPassVisible) {
+            return;
+        }
         if (currentFullRig == null || fullGridSpec == null) {
             return;
         }
@@ -207,16 +273,24 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
             currentPose = GeoPoseBridge.extractPose(model);
             posePrepared = true;
         }
-        lastFullFrame = gridBaker.bake(currentFullRig, currentPose, fullGridSpec, lastFullFrame, buildShadow, partMask);
-        if (lastFullFrame == null || lastFullFrame.tileCount() == 0) {
+        long instanceId = getInstanceId(animatable);
+        VoxelFrame previous = lastFullFrames.get(instanceId);
+        VoxelFrame frame = gridBaker.bake(
+                currentFullRig, currentPose, fullGridSpec,
+                previous != null ? previous : VoxelFrame.EMPTY, buildShadow, partMask);
+        if (frame == null) {
+            frame = VoxelFrame.EMPTY;
+        }
+        lastFullFrames.put(instanceId, frame);
+        if (frame.tileCount() == 0) {
             return;
         }
         PoseStack blockWorldPose = new PoseStack();
         blockWorldPose.last().pose().set(this.blockRenderTranslations);
         if (ShaderCompat.isShadowPass()) {
-            CubicRenderer.drawShadowWithPose(lastFullFrame, blockWorldPose, bufferSource, renderOptions);
+            CubicRenderer.drawShadowWithPose(frame, blockWorldPose, bufferSource, renderOptions);
         } else {
-            CubicRenderer.drawWithPose(lastFullFrame, blockWorldPose, packedLight, bufferSource, renderOptions);
+            CubicRenderer.drawWithPose(frame, blockWorldPose, packedLight, bufferSource, renderOptions);
         }
     }
 

@@ -21,7 +21,9 @@ import java.util.Objects;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
@@ -56,6 +58,10 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable> extends Ge
     private BakedGeoModel currentModel;
     private boolean posePrepared;
     private VoxelRigDef currentFullRig;
+    private boolean mainPassAllowed;
+    private RenderType currentRenderType;
+    private int currentRenderColour = 0xFFFFFFFF;
+    private int currentRenderPackedOverlay = OverlayTexture.NO_OVERLAY;
 
     public CubicGeoEntityRenderer(EntityRendererProvider.Context context, net.minecraft.world.entity.EntityType<? extends T> type) {
         super(context, type);
@@ -154,17 +160,59 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable> extends Ge
             int packedOverlay,
             int colour) {
         super.preRender(poseStack, animatable, model, bufferSource, buffer, isReRender, partialTick, packedLight, packedOverlay, colour);
+        if (isReRender) {
+            // GeoRenderLayer.reRender() re-enters preRender while the main pass is still in flight.
+            // Keep the main pass model/pose/full-grid state intact so renderFinal still has its rig.
+            return;
+        }
         currentModel = model;
         posePrepared = false;
         currentFullRig = null;
-        if (fullGridSpec != null && !isReRender) {
+        currentRenderType = null;
+        currentRenderColour = colour;
+        currentRenderPackedOverlay = packedOverlay;
+        if (fullGridSpec != null) {
             ResourceLocation geoId = getGeoModel().getModelResource(animatable, this);
             ResourceLocation texId = getTextureLocation(animatable);
             if (geoId != null && texId != null) {
-                currentFullRig = CubicClientModels.loadRig(
+                currentFullRig = CubicClientModels.buildRig(
                         geoId, texId, resolveEntityPlacement(animatable, partialTick), UvCompatibilityMode.GECKOLIB_4, detectEmissive);
             }
         }
+    }
+
+    @Override
+    public boolean firePreRenderEvent(
+            PoseStack poseStack,
+            BakedGeoModel model,
+            MultiBufferSource bufferSource,
+            float partialTick,
+            int packedLight) {
+        mainPassAllowed = super.firePreRenderEvent(poseStack, model, bufferSource, partialTick, packedLight);
+        return mainPassAllowed;
+    }
+
+    @Override
+    public void actuallyRender(
+            PoseStack poseStack,
+            T animatable,
+            BakedGeoModel model,
+            RenderType renderType,
+            MultiBufferSource bufferSource,
+            VertexConsumer buffer,
+            boolean isReRender,
+            float partialTick,
+            int packedLight,
+            int packedOverlay,
+            int colour) {
+        if (!isReRender) {
+            currentRenderType = renderType;
+            currentRenderColour = colour;
+            currentRenderPackedOverlay = packedOverlay;
+        }
+        super.actuallyRender(
+                poseStack, animatable, model, renderType, bufferSource, buffer,
+                isReRender, partialTick, packedLight, packedOverlay, colour);
     }
 
     @Override
@@ -197,11 +245,17 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable> extends Ge
         buffer = checkAndRefreshBuffer(isReRender, buffer, bufferSource, renderType);
         boolean skippedByFullGridLock = currentFullRig != null && isMaskedInRig(currentFullRig, bone.getName());
         CubicGeoRenderLayer.FrameSupplier supplier = cubicFrames.get(bone.getName());
-        if (supplier != null) {
-            VoxelFrame frame = supplier.supply(currentPose, partialTick);
-            CubicGeoRenderLayer.drawFrame(frame, poseStack, packedLight, bufferSource, resolveBoneRenderOptions());
-            buffer = checkAndRefreshBuffer(isReRender, buffer, bufferSource, renderType);
-        } else if (!skippedByFullGridLock) {
+        if (skippedByFullGridLock || bone.isHidden()) {
+            // Full-grid lock/mask and GeckoLib bone visibility take precedence over per-bone frames.
+        } else if (supplier != null) {
+            if (!(ShaderCompat.isShadowPass() && isInvisibleToCamera(animatable))) {
+                VoxelFrame frame = supplier.supply(currentPose, partialTick);
+                CubicGeoRenderLayer.drawFrame(
+                        frame, poseStack, packedLight, bufferSource,
+                        resolveBoneRenderOptions(partialTick, animatable, colour, packedOverlay));
+                buffer = checkAndRefreshBuffer(isReRender, buffer, bufferSource, renderType);
+            }
+        } else {
             renderCubesOfBone(poseStack, bone, buffer, packedLight, packedOverlay, colour);
         }
         if (!isReRender) {
@@ -223,7 +277,17 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable> extends Ge
             int packedOverlay,
             int colour) {
         super.renderFinal(poseStack, animatable, model, bufferSource, buffer, partialTick, packedLight, packedOverlay, colour);
-        if (currentFullRig == null || fullGridSpec == null) {
+        boolean allowed = mainPassAllowed;
+        mainPassAllowed = false;
+        if (!allowed || currentFullRig == null || fullGridSpec == null) {
+            return;
+        }
+        boolean shadowPass = ShaderCompat.isShadowPass();
+        if (shadowPass && isInvisibleToCamera(animatable)) {
+            // Vanilla invisible mobs cast no shadow; keep the full rig out of the shadow silhouette pass.
+            return;
+        }
+        if (currentRenderType == null && !shadowPass) {
             return;
         }
         if (!posePrepared) {
@@ -237,13 +301,16 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable> extends Ge
         Vec3 entityPos = animatable.getPosition(partialTick);
         BlockPos origin = BlockPos.containing(Math.floor(entityPos.x), Math.floor(entityPos.y), Math.floor(entityPos.z));
         Vec3 cameraPos = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
+        RenderOptions baseOpts = renderOptions
+                .withColor(currentRenderColour)
+                .withOverlay(currentRenderPackedOverlay);
         RenderOptions drawOpts = gridLockMode == GridLockMode.WORLD_SNAPPED
-                ? renderOptions
-                : renderOptions.withOffset(
-                        (float) (renderOptions.offsetX() + (entityPos.x - origin.getX())),
-                        (float) (renderOptions.offsetY() + (entityPos.y - origin.getY())),
-                        (float) (renderOptions.offsetZ() + (entityPos.z - origin.getZ())));
-        if (ShaderCompat.isShadowPass()) {
+                ? baseOpts
+                : baseOpts.withOffset(
+                        (float) (baseOpts.offsetX() + (entityPos.x - origin.getX())),
+                        (float) (baseOpts.offsetY() + (entityPos.y - origin.getY())),
+                        (float) (baseOpts.offsetZ() + (entityPos.z - origin.getZ())));
+        if (shadowPass) {
             CubicRenderer.drawShadow(lastFullFrame, origin, cameraPos, bufferSource, drawOpts);
         } else {
             Level level = animatable.level();
@@ -254,17 +321,43 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable> extends Ge
         }
     }
 
-    private RenderOptions resolveBoneRenderOptions() {
-        if (gridLockMode != GridLockMode.WORLD_SNAPPED || this.animatable == null) {
-            return renderOptions;
+    private boolean isInvisibleToCamera(T entity) {
+        if (entity == null || !entity.isInvisible()) {
+            return false;
         }
-        double fx = this.animatable.getX() - Math.floor(this.animatable.getX());
-        double fy = this.animatable.getY() - Math.floor(this.animatable.getY());
-        double fz = this.animatable.getZ() - Math.floor(this.animatable.getZ());
-        return renderOptions.withOffset(
-                (float) (renderOptions.offsetX() - fx),
-                (float) (renderOptions.offsetY() - fy),
-                (float) (renderOptions.offsetZ() - fz));
+        LocalPlayer player = Minecraft.getInstance().player;
+        return player == null || !entity.isInvisibleTo(player);
+    }
+
+    private RenderOptions resolveBoneRenderOptions(
+            float partialTick, T entity, int colour, int packedOverlay) {
+        RenderOptions base = renderOptions
+                .withColor(colour)
+                .withOverlay(packedOverlay);
+        if (gridLockMode != GridLockMode.WORLD_SNAPPED || entity == null) {
+            return base;
+        }
+        Vec3 pos = entity.getPosition(partialTick);
+        double fx = pos.x - Math.floor(pos.x);
+        double fy = pos.y - Math.floor(pos.y);
+        double fz = pos.z - Math.floor(pos.z);
+        float bodyYaw = entity instanceof LivingEntity living
+                ? Mth.rotLerp(partialTick, living.yBodyRotO, living.yBodyRot)
+                : Mth.rotLerp(partialTick, entity.yRotO, entity.getYRot());
+        double theta = Math.toRadians(180.0 - bodyYaw);
+        double cos = Math.cos(theta);
+        double sin = Math.sin(theta);
+        double worldX = -fx;
+        double worldY = -fy;
+        double worldZ = -fz;
+        double localX = cos * worldX - sin * worldZ;
+        double localZ = sin * worldX + cos * worldZ;
+        double horizontalScale = (Float.isFinite(scaleWidth) && Math.abs(scaleWidth) > 1e-6) ? scaleWidth : 1.0;
+        double verticalScale = (Float.isFinite(scaleHeight) && Math.abs(scaleHeight) > 1e-6) ? scaleHeight : 1.0;
+        return base.withOffset(
+                (float) (base.offsetX() + localX / horizontalScale),
+                (float) (base.offsetY() + worldY / verticalScale),
+                (float) (base.offsetZ() + localZ / horizontalScale));
     }
 
     private boolean isMaskedInRig(VoxelRigDef rig, String boneName) {

@@ -19,6 +19,7 @@ import com.kuronami.cubic.api.rig.RigPose;
 import com.kuronami.cubic.api.rig.VoxelBox;
 import com.kuronami.cubic.api.rig.VoxelRigDef;
 import com.kuronami.cubic.api.voxel.VoxelTexture;
+import com.kuronami.cubic.client.v1.TextureSampler;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -29,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 
@@ -44,12 +46,49 @@ public final class GeoPoseBridge {
     private static final double INV_16 = 1.0 / 16.0;
     private static final double EPS = 1e-6;
     private static final int MAX_MODEL_CACHE_ENTRIES = 128;
+    private static final AtomicLong LAST_SEEN_TEXTURE_GENERATION =
+            new AtomicLong(TextureSampler.cacheGeneration());
 
-    private record ModelCacheKey(
-            BakedGeoModel model,
-            VoxelTexture texture,
-            ModelPlacement placement,
-            boolean detectEmissive) {
+    private static final class ModelCacheKey {
+        private final BakedGeoModel model;
+        private final VoxelTexture texture;
+        private final ModelPlacement placement;
+        private final boolean detectEmissive;
+
+        private ModelCacheKey(
+                BakedGeoModel model,
+                VoxelTexture texture,
+                ModelPlacement placement,
+                boolean detectEmissive) {
+            this.model = model;
+            this.texture = texture;
+            this.placement = placement;
+            this.detectEmissive = detectEmissive;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof ModelCacheKey other)) {
+                return false;
+            }
+            // Identity comparison on VoxelTexture avoids O(W*H) ARGB array equality on cache lookups.
+            return detectEmissive == other.detectEmissive
+                    && texture == other.texture
+                    && Objects.equals(model, other.model)
+                    && Objects.equals(placement, other.placement);
+        }
+
+        @Override
+        public int hashCode() {
+            int h = Objects.hashCode(model);
+            h = 31 * h + System.identityHashCode(texture);
+            h = 31 * h + Objects.hashCode(placement);
+            h = 31 * h + Boolean.hashCode(detectEmissive);
+            return h;
+        }
     }
 
     private static final Map<ModelCacheKey, VoxelRigDef> RIG_CACHE = Collections.synchronizedMap(
@@ -160,6 +199,7 @@ public final class GeoPoseBridge {
             boolean detectEmissive) {
         Objects.requireNonNull(model, "model");
         Objects.requireNonNull(texture, "texture");
+        evictIfReloaded();
         ModelPlacement effectivePlacement = placement != null ? placement : ModelPlacement.ENTITY_ORIGIN;
 
         ModelCacheKey key = new ModelCacheKey(model, texture, effectivePlacement, detectEmissive);
@@ -167,6 +207,46 @@ public final class GeoPoseBridge {
         if (cached != null) {
             return cached;
         }
+
+        VoxelRigDef built = buildVoxelRigDef(model, texture, effectivePlacement, detectEmissive);
+        RIG_CACHE.put(key, built);
+        return built;
+    }
+
+    /**
+     * Converts a GeckoLib 5 {@link BakedGeoModel} into an immutable {@link VoxelRigDef} without
+     * consulting or populating {@code RIG_CACHE}. Use this for dynamic placements (such as per-frame
+     * interpolated entity yaw) that would otherwise thrash the cache.
+     */
+    public static VoxelRigDef buildVoxelRigDef(
+            BakedGeoModel model,
+            VoxelTexture texture) {
+        return buildVoxelRigDef(model, texture, ModelPlacement.ENTITY_ORIGIN, false);
+    }
+
+    /**
+     * Converts a GeckoLib 5 {@link BakedGeoModel} into an immutable {@link VoxelRigDef} without
+     * consulting or populating {@code RIG_CACHE}.
+     */
+    public static VoxelRigDef buildVoxelRigDef(
+            BakedGeoModel model,
+            VoxelTexture texture,
+            ModelPlacement placement) {
+        return buildVoxelRigDef(model, texture, placement, false);
+    }
+
+    /**
+     * Converts a GeckoLib 5 {@link BakedGeoModel} into an immutable {@link VoxelRigDef} without
+     * consulting or populating {@code RIG_CACHE}.
+     */
+    public static VoxelRigDef buildVoxelRigDef(
+            BakedGeoModel model,
+            VoxelTexture texture,
+            ModelPlacement placement,
+            boolean detectEmissive) {
+        Objects.requireNonNull(model, "model");
+        Objects.requireNonNull(texture, "texture");
+        ModelPlacement effectivePlacement = placement != null ? placement : ModelPlacement.ENTITY_ORIGIN;
 
         VoxelRigDef.Builder rb = VoxelRigDef.builder();
         if (!effectivePlacement.isIdentity()) {
@@ -228,15 +308,22 @@ public final class GeoPoseBridge {
             }
         }
 
-        VoxelRigDef built = rb.build();
-        RIG_CACHE.put(key, built);
-        return built;
+        return rb.build();
+    }
+
+    private static void evictIfReloaded() {
+        long currentGen = TextureSampler.cacheGeneration();
+        long prevGen = LAST_SEEN_TEXTURE_GENERATION.get();
+        if (currentGen != prevGen && LAST_SEEN_TEXTURE_GENERATION.compareAndSet(prevGen, currentGen)) {
+            RIG_CACHE.clear();
+        }
     }
 
     /**
      * Evicts all cached {@link VoxelRigDef} conversions.
      */
     public static void clearCache() {
+        LAST_SEEN_TEXTURE_GENERATION.set(TextureSampler.cacheGeneration());
         RIG_CACHE.clear();
     }
 

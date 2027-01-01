@@ -1,5 +1,6 @@
 package com.kuronami.cubic.compat.geckolib.v1;
 
+import com.kuronami.cubic.api.rig.GridBaker;
 import com.kuronami.cubic.api.rig.RigPose;
 import com.kuronami.cubic.api.voxel.VoxelFrame;
 import com.kuronami.cubic.client.v1.CubicRenderer;
@@ -11,8 +12,10 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.world.entity.Entity;
 import software.bernie.geckolib.animatable.GeoAnimatable;
 import software.bernie.geckolib.cache.object.BakedGeoModel;
 import software.bernie.geckolib.cache.object.GeoBone;
@@ -36,6 +39,8 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
     private final Map<String, FrameSupplier> frameSuppliers = new LinkedHashMap<>();
     private final Map<String, VoxelFrame> renderedFrames = new LinkedHashMap<>();
     private final List<GeoPhysicsAttachment> attachments = new ArrayList<>();
+    private final List<VoxelFrame> renderedAttachmentFrames = new ArrayList<>();
+    private final GridBaker attachmentBaker = new GridBaker();
     private RenderOptions renderOptions = RenderOptions.DEFAULT;
     private float windX;
     private float windY;
@@ -44,6 +49,7 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
     private BakedGeoModel currentModel;
     private T currentAnimatable;
     private float framePartialTick;
+    private long currentInstanceId;
     private boolean framePrepared;
 
     public CubicGeoRenderLayer(GeoRenderer<T> renderer) {
@@ -101,6 +107,10 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
         return currentPose;
     }
 
+    public long currentInstanceId() {
+        return currentInstanceId;
+    }
+
     @Override
     public void preRender(
             PoseStack poseStack,
@@ -120,6 +130,7 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
         framePartialTick = partialTick;
         framePrepared = false;
         renderedFrames.clear();
+        renderedAttachmentFrames.clear();
     }
 
     private void prepareFrame() {
@@ -128,11 +139,15 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
         }
         framePrepared = true;
         currentPose = GeoPoseBridge.extractPose(currentModel);
-        double ticks = currentAnimatable != null ? currentAnimatable.getTick(currentAnimatable) : 0.0;
-        double timeSeconds = ticks / 20.0 + (double) framePartialTick / 20.0;
-        double dt = 1.0 / 20.0;
+        currentInstanceId = resolveInstanceId(currentAnimatable);
+        double nowSeconds = System.nanoTime() * 1e-9;
+        boolean shadowPass = ShaderCompat.isShadowPass();
         for (GeoPhysicsAttachment attachment : attachments) {
-            attachment.update(currentPose, windX, windY, windZ, timeSeconds, dt);
+            VoxelFrame frame = attachment.stepAndBake(
+                    currentInstanceId, currentPose, windX, windY, windZ, nowSeconds, shadowPass, attachmentBaker);
+            if (frame != null && frame.tileCount() > 0) {
+                renderedAttachmentFrames.add(frame);
+            }
         }
         for (Map.Entry<String, FrameSupplier> entry : frameSuppliers.entrySet()) {
             VoxelFrame frame = entry.getValue().supply(currentPose, framePartialTick);
@@ -140,6 +155,33 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
                 renderedFrames.put(entry.getKey(), frame);
             }
         }
+    }
+
+    private long resolveInstanceId(T animatable) {
+        if (animatable == null) {
+            return 0L;
+        }
+        try {
+            return renderer != null ? renderer.getInstanceId(animatable) : animatable.hashCode();
+        } catch (RuntimeException ex) {
+            return animatable.hashCode();
+        }
+    }
+
+    private boolean isHiddenAnimatable(T animatable) {
+        if (!(animatable instanceof Entity entity)) {
+            return false;
+        }
+        if (!entity.isInvisible()) {
+            return false;
+        }
+        net.minecraft.client.player.LocalPlayer player = Minecraft.getInstance().player;
+        return player == null || !entity.isInvisibleTo(player);
+    }
+
+    private boolean isPoseHidden(String boneName) {
+        return boneName != null
+                && (currentPose.isSelfHidden(boneName) || currentPose.isSubtreeHidden(boneName));
     }
 
     @Override
@@ -160,6 +202,13 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
             framePartialTick = partialTick;
         }
         prepareFrame();
+        if (renderType == null || isHiddenAnimatable(animatable)) {
+            return;
+        }
+        RenderOptions options = renderOptions.withOverlay(packedOverlay);
+        for (VoxelFrame frame : renderedAttachmentFrames) {
+            drawFrame(frame, poseStack, packedLight, bufferSource, options);
+        }
     }
 
     @Override
@@ -178,11 +227,17 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
             return;
         }
         prepareFrame();
+        if (renderType == null
+                || bone.isHidden()
+                || isPoseHidden(bone.getName())
+                || isHiddenAnimatable(animatable)) {
+            return;
+        }
         VoxelFrame frame = renderedFrames.get(bone.getName());
         if (frame == null) {
             return;
         }
-        drawFrame(frame, poseStack, packedLight, bufferSource, renderOptions);
+        drawFrame(frame, poseStack, packedLight, bufferSource, renderOptions.withOverlay(packedOverlay));
     }
 
     /**
@@ -194,7 +249,7 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
             int packedLight,
             MultiBufferSource bufferSource,
             RenderOptions options) {
-        if (frame == null) {
+        if (frame == null || poseStack == null || bufferSource == null) {
             return;
         }
         RenderOptions resolved = options != null ? options : RenderOptions.DEFAULT;

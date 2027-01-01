@@ -60,7 +60,7 @@ public final class CubicRenderer {
                 (origin.getY() - cameraPos.y) + opts.offsetY(),
                 (origin.getZ() - cameraPos.z) + opts.offsetZ());
 
-        VertexConsumer vc = bufferSource.getBuffer(RenderType.entitySolid(WHITE_TEXTURE));
+        VertexConsumer vc = bufferSource.getBuffer(entityRenderType(opts));
         emitFrameWithTileLights(frame, tileLights, poseStack.last(), vc, opts);
     }
 
@@ -134,8 +134,9 @@ public final class CubicRenderer {
         if (frame == null || frame.tileCount() == 0 || poseStack == null || bufferSource == null) {
             return;
         }
-        VertexConsumer vc = bufferSource.getBuffer(RenderType.entitySolid(WHITE_TEXTURE));
-        emitToConsumer(frame, poseStack.last(), vc, packedLight, options);
+        RenderOptions opts = options != null ? options : RenderOptions.DEFAULT;
+        VertexConsumer vc = bufferSource.getBuffer(entityRenderType(opts));
+        emitToConsumer(frame, poseStack.last(), vc, packedLight, opts);
     }
 
     /**
@@ -180,7 +181,9 @@ public final class CubicRenderer {
 
         int tileCount = frame.tileCount();
         for (int i = 0; i < tileCount; i++) {
-            emitTile(frame.tile(i), pose, vc, packedLight, useVanillaShade, isNether, forceEmissive, ox, oy, oz);
+            emitTile(
+                    frame.tile(i), pose, vc, packedLight, useVanillaShade, isNether, forceEmissive,
+                    ox, oy, oz, opts.red(), opts.green(), opts.blue(), opts.alpha(), opts.packedOverlay());
         }
     }
 
@@ -211,18 +214,15 @@ public final class CubicRenderer {
         int oy = origin.getY();
         int oz = origin.getZ();
         RenderOptions opts = options != null ? options : RenderOptions.DEFAULT;
-        int blockOffsetX = (int) Math.floor(opts.offsetX());
-        int blockOffsetY = (int) Math.floor(opts.offsetY());
-        int blockOffsetZ = (int) Math.floor(opts.offsetZ());
         for (int i = 0; i < tileCount; i++) {
             VoxelTile tile = frame.tile(i);
             if (tile.isEmpty()) {
                 tileLights[i] = LightTexture.FULL_BRIGHT;
                 continue;
             }
-            int bx = (int) Math.floor(ox + blockOffsetX + (double) tile.centerBlockOffsetX());
-            int by = (int) Math.floor(oy + blockOffsetY + (double) tile.centerBlockOffsetY());
-            int bz = (int) Math.floor(oz + blockOffsetZ + (double) tile.centerBlockOffsetZ());
+            int bx = (int) Math.floor(ox + (double) tile.centerBlockOffsetX() + opts.offsetX());
+            int by = (int) Math.floor(oy + (double) tile.centerBlockOffsetY() + opts.offsetY());
+            int bz = (int) Math.floor(oz + (double) tile.centerBlockOffsetZ() + opts.offsetZ());
             tileLights[i] = sampler.sampleLight(bx, by, bz);
         }
         return tileLights;
@@ -239,7 +239,9 @@ public final class CubicRenderer {
         boolean forceEmissive = opts.forceEmissive();
         int tileCount = frame.tileCount();
         for (int i = 0; i < tileCount; i++) {
-            emitTile(frame.tile(i), pose, vc, tileLights[i], useVanillaShade, isNether, forceEmissive, 0.0f, 0.0f, 0.0f);
+            emitTile(
+                    frame.tile(i), pose, vc, tileLights[i], useVanillaShade, isNether, forceEmissive,
+                    0.0f, 0.0f, 0.0f, opts.red(), opts.green(), opts.blue(), opts.alpha(), opts.packedOverlay());
         }
     }
 
@@ -253,7 +255,12 @@ public final class CubicRenderer {
             boolean forceEmissive,
             float offsetX,
             float offsetY,
-            float offsetZ) {
+            float offsetZ,
+            int tintR,
+            int tintG,
+            int tintB,
+            int tintA,
+            int packedOverlay) {
         int quadCount = tile.quadCount();
         if (quadCount <= 0) {
             return;
@@ -292,11 +299,14 @@ public final class CubicRenderer {
 
             boolean emissive = forceEmissive || VoxelColor.isEmissive(color);
             int light = emissive ? LightTexture.FULL_BRIGHT : packedLight;
+            int tr = clampColor((r * tintR + 127) / 255);
+            int tg = clampColor((g * tintG + 127) / 255);
+            int tb = clampColor((b * tintB + 127) / 255);
 
-            emitVertex(vc, pose, tile.pos(pBase) + offsetX, tile.pos(pBase + 1) + offsetY, tile.pos(pBase + 2) + offsetZ, r, g, b, 0.0f, 0.0f, light, nx, ny, nz);
-            emitVertex(vc, pose, tile.pos(pBase + 3) + offsetX, tile.pos(pBase + 4) + offsetY, tile.pos(pBase + 5) + offsetZ, r, g, b, 0.0f, 1.0f, light, nx, ny, nz);
-            emitVertex(vc, pose, tile.pos(pBase + 6) + offsetX, tile.pos(pBase + 7) + offsetY, tile.pos(pBase + 8) + offsetZ, r, g, b, 1.0f, 1.0f, light, nx, ny, nz);
-            emitVertex(vc, pose, tile.pos(pBase + 9) + offsetX, tile.pos(pBase + 10) + offsetY, tile.pos(pBase + 11) + offsetZ, r, g, b, 1.0f, 0.0f, light, nx, ny, nz);
+            emitVertex(vc, pose, tile.pos(pBase) + offsetX, tile.pos(pBase + 1) + offsetY, tile.pos(pBase + 2) + offsetZ, tr, tg, tb, tintA, 0.0f, 0.0f, light, packedOverlay, nx, ny, nz);
+            emitVertex(vc, pose, tile.pos(pBase + 3) + offsetX, tile.pos(pBase + 4) + offsetY, tile.pos(pBase + 5) + offsetZ, tr, tg, tb, tintA, 0.0f, 1.0f, light, packedOverlay, nx, ny, nz);
+            emitVertex(vc, pose, tile.pos(pBase + 6) + offsetX, tile.pos(pBase + 7) + offsetY, tile.pos(pBase + 8) + offsetZ, tr, tg, tb, tintA, 1.0f, 1.0f, light, packedOverlay, nx, ny, nz);
+            emitVertex(vc, pose, tile.pos(pBase + 9) + offsetX, tile.pos(pBase + 10) + offsetY, tile.pos(pBase + 11) + offsetZ, tr, tg, tb, tintA, 1.0f, 0.0f, light, packedOverlay, nx, ny, nz);
         }
     }
 
@@ -325,12 +335,19 @@ public final class CubicRenderer {
                 float ny = NORMAL_Y[dir];
                 float nz = NORMAL_Z[dir];
 
-                emitVertex(vc, pose, tile.pos(pBase) + offsetX, tile.pos(pBase + 1) + offsetY, tile.pos(pBase + 2) + offsetZ, 255, 255, 255, 0.0f, 0.0f, LightTexture.FULL_BRIGHT, nx, ny, nz);
-                emitVertex(vc, pose, tile.pos(pBase + 3) + offsetX, tile.pos(pBase + 4) + offsetY, tile.pos(pBase + 5) + offsetZ, 255, 255, 255, 0.0f, 1.0f, LightTexture.FULL_BRIGHT, nx, ny, nz);
-                emitVertex(vc, pose, tile.pos(pBase + 6) + offsetX, tile.pos(pBase + 7) + offsetY, tile.pos(pBase + 8) + offsetZ, 255, 255, 255, 1.0f, 1.0f, LightTexture.FULL_BRIGHT, nx, ny, nz);
-                emitVertex(vc, pose, tile.pos(pBase + 9) + offsetX, tile.pos(pBase + 10) + offsetY, tile.pos(pBase + 11) + offsetZ, 255, 255, 255, 1.0f, 0.0f, LightTexture.FULL_BRIGHT, nx, ny, nz);
+                emitVertex(vc, pose, tile.pos(pBase) + offsetX, tile.pos(pBase + 1) + offsetY, tile.pos(pBase + 2) + offsetZ, 255, 255, 255, 255, 0.0f, 0.0f, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, nx, ny, nz);
+                emitVertex(vc, pose, tile.pos(pBase + 3) + offsetX, tile.pos(pBase + 4) + offsetY, tile.pos(pBase + 5) + offsetZ, 255, 255, 255, 255, 0.0f, 1.0f, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, nx, ny, nz);
+                emitVertex(vc, pose, tile.pos(pBase + 6) + offsetX, tile.pos(pBase + 7) + offsetY, tile.pos(pBase + 8) + offsetZ, 255, 255, 255, 255, 1.0f, 1.0f, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, nx, ny, nz);
+                emitVertex(vc, pose, tile.pos(pBase + 9) + offsetX, tile.pos(pBase + 10) + offsetY, tile.pos(pBase + 11) + offsetZ, 255, 255, 255, 255, 1.0f, 0.0f, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, nx, ny, nz);
             }
         }
+    }
+
+    private static RenderType entityRenderType(RenderOptions opts) {
+        if (opts.alpha() < 255) {
+            return RenderType.entityTranslucent(WHITE_TEXTURE);
+        }
+        return RenderType.entitySolid(WHITE_TEXTURE);
     }
 
     private static void emitVertex(
@@ -342,16 +359,18 @@ public final class CubicRenderer {
             int r,
             int g,
             int b,
+            int alpha,
             float u,
             float v,
             int light,
+            int packedOverlay,
             float nx,
             float ny,
             float nz) {
         vc.addVertex(pose, x, y, z)
-                .setColor(r, g, b, 255)
+                .setColor(r, g, b, alpha)
                 .setUv(u, v)
-                .setOverlay(OverlayTexture.NO_OVERLAY)
+                .setOverlay(packedOverlay)
                 .setLight(light)
                 .setNormal(pose, nx, ny, nz);
     }

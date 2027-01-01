@@ -18,14 +18,15 @@ Cubic splits its pure Java 17 geometry/physics core from both-side Minecraft col
 
 - `com.kuronami.cubic.api.*` (pure Java 17, no Minecraft dependencies, `StrictMath` deterministic geometry, SemVer 1.x):
   - `api.voxel`: `GridSpec` (`SUB_16`, `SUB_8`, `SUB_4`, `SUB_2`, `BLOCK_1`, `1..32` cells/block), `FillMode` (`THIN_SAFE_CENTER`, `CENTER_SAMPLE`, `CONSERVATIVE`), `VoxelColor`, `VoxelBounds`, `VoxelTexture`, immutable `32^3`-tiled `VoxelTile` and `VoxelFrame` (with color-independent `geometryHash()`), scoped `VoxelWriter`.
-  - `api.rig`: `FaceUv` (half-open sub-rectangle sampling preventing 1px atlas bleed) & 6-face `BoxUvLayout`, `VoxelBox`, hierarchical `VoxelRigDef` (per-part `restEuler` and implicit `T*S*R` `rootPlacement`), `RigPose` (unit quaternion, additive `addEulerXYZ`, translation, and finite local `scale` including zero/negative values for subtree hiding and overshoot), `CollisionSource` (`GEOMETRY_ONLY` default / `OCCUPIED_VOXELS`), `BakedRigSnapshot`, caller-owned `GridBaker` (two-tier rigid fast path + general 3×3 affine inverse rasterizer with O(1) zero-scale subtree pruning, cross-tile face culling, hash-based reuse), and periodic symmetry `FrameCache` (`symmetryPeriodRad`, LRU memory cap).
-  - `api.model`: Zero-dependency Bedrock `1.12.0+` `.geo.json` & `.animation.json` pipeline (`BlockbenchLoader`, `BlockbenchGeometry`, `BlockbenchAnimation`, `BlockbenchAnimationSet`, `BlockbenchAnimator`, `MolangContext`, `ModelPlacement`, `UvCompatibilityMode`, `LoadReport`, `LoopMode`, and `CollisionClipTable`). Includes GeckoLib 4.8.x easing curves (`elastic`, `bounce`, `back`, `step`, Catmull-Rom), degree-mode `StrictMath` Molang, 84-pattern Box/Per-Face UV mapping normalized to `.geo.json` `texture_width`/`texture_height` (HD resource-pack safe), automatic double-siding of zero-thickness decorative plates visually while excluding them from default collision, pre-baked `geometryHash`-deduplicated `CollisionClipTable` with O(1) zero-allocation `colliderAt`, `sweptBlocks()`, and automatic pure-translation bridging to `TranslatingCollider`.
-  - `api.collision`: `Box3d`, per-block `BlockSliceCollider`, immutable 3D greedy-merged `VoxelCollider` (with 3D-DDA `raycast`, `translated`, and nearest-voxel `translatedSnapped`), `VoxelRaycastHit`, closed-form `CatenaryCurve`, `EntityCollisionHelper`, and `TranslatingCollider`.
+  - `api.rig`: `FaceUv` (half-open sub-rectangle sampling preventing 1px atlas bleed) & 6-face `BoxUvLayout`, `VoxelBox`, hierarchical `VoxelRigDef` (per-part `restEuler`, structural `ownerPartIndex` attribution for rotated cubes, and implicit `T*S*R` `rootPlacement`), `RigPose` (unit quaternion, additive `addEulerXYZ`, translation, finite local `scale`, and `hideSelf`/`hideSubtree` visibility controls), `PartMask` (selective part/subtree baking), `RigKinematics` / `PartTransform` / `PartCapsule` (shared hierarchy solver with local↔world point/direction transforms and automatic collision capsules), `CollisionSource` (`GEOMETRY_ONLY` default / `OCCUPIED_VOXELS`), `BakedRigSnapshot`, caller-owned `GridBaker` (two-tier rigid fast path + general 3×3 affine inverse rasterizer with O(1) zero-scale subtree pruning, cross-tile face culling, hash-based reuse, masked baking, and `bakePartCollider`), and periodic symmetry `FrameCache` (`symmetryPeriodRad`, LRU memory cap).
+  - `api.model`: Zero-dependency Bedrock `1.12.0+` `.geo.json` & `.animation.json` pipeline (`BlockbenchLoader`, `BlockbenchGeometry`, `BlockbenchAnimation`, `BlockbenchAnimationSet`, `BlockbenchAnimator`, `MolangContext`, `ModelPlacement`, `UvCompatibilityMode`, `LoadReport`, `LoopMode`, `CollisionClipTable`, and deterministic multi-layer crossfade `RigAnimPlayer` / `RigAnimLayer` / `PoseModifier` with `StateSnapshot` sync). Includes GeckoLib 4.8.x easing curves (`elastic`, `bounce`, `back`, `step`, Catmull-Rom), degree-mode `StrictMath` Molang, 84-pattern Box/Per-Face UV mapping normalized to `.geo.json` `texture_width`/`texture_height` (HD resource-pack safe), automatic double-siding of zero-thickness decorative plates visually while excluding them from default collision, pre-baked `geometryHash`-deduplicated `CollisionClipTable` with O(1) zero-allocation `colliderAt`, `sweptBlocks()`, and automatic pure-translation bridging to `TranslatingCollider`.
+  - `api.collision`: `Box3d`, per-block `BlockSliceCollider`, immutable 3D greedy-merged `VoxelCollider` (with 3D-DDA `raycast`, `translated`, and nearest-voxel `translatedSnapped`), `VoxelRaycastHit`, owner-part-tagged `PartTaggedCollider` & `PartRaycastHit` (with deterministic overlap priority and bone-local hit conversion), closed-form `CatenaryCurve`, `EntityCollisionHelper`, and `TranslatingCollider`.
   - `api.motion`: `MotionStep`, `ClothConfig`/`ClothSim` (arbitrary vertex pin masks, 4-corner tarps, sliding curtains with Long Range Attachment, full v1.0 strip compatibility), `RopeConfig`/`RopeSim` (per-node masses, extra loads, substepped dual-end tether, capsule/sphere/plane/cylinder colliders, `samplePointAndTangent`), `PendulumConfig`/`PendulumSim`, `AngleHysteresis`.
   - `api.wind`: `WindSample`, read-only `WindSampler`, immutable `WorldWind`.
   - `api.lod`: `LodTier`, `DistanceBudget`.
 - `com.kuronami.cubic.common.v1.*` (Minecraft common bridge, safe on dedicated servers, zero client class references):
-  - `CubicCollision`: Direct `BitSetDiscreteVoxelShape` O(1)-indexed `VoxelShape` conversion (`toVoxelShape`, `toBlockShapeMap`), `toWorldAabbs`, and `raycast` without slow `Shapes.or` loops.
+  - `CubicCollision`: Direct `BitSetDiscreteVoxelShape` O(1)-indexed `VoxelShape` conversion (`toVoxelShape`, `toBlockShapeMap`), `toWorldAabbs`, `raycast`, and bone-attributed `raycastParts` without slow `Shapes.or` loops.
+  - `CubicGeckoLib`: Zero-dependency presence probe (`isAvailable()`, `majorVersion()`) that never loads GeckoLib classes when absent.
   - `CubicModels` & `BakedClipShapes`: Mod-scoped `.geo.json`/`.animation.json` loading directly from the owning mod container across all 6 loaders (safe on dedicated servers and compatible with both GeckoLib 4 `geo/...` and GeckoLib 5 `geckolib/models/...` paths), one-line static/directional `VoxelShape` baking (`bakeStaticBlockShapes`, `bakeStaticDirectionalShapes`), and pre-baked animated `BakedClipShapes` (`shapeAt(timeSec, relPos)` in O(1), `sweptBlockPositions()`, and `createTranslatingCollider`).
 - `com.kuronami.cubic.client.v1.*` (Minecraft client-only rendering bridge, never loaded on servers):
   - `CubicRenderer`: World-grid-locked `draw(...)` and shadow-pass-only `drawShadow(...)` (taking `BlockPos origin, Vec3 cameraPos, ...` on MC 1.21.1/26.3, plus the camera-rotated `PoseStack worldCameraPose` on MC 1.20.1), along with `drawWithPose(...)` and `emitToConsumer(...)` for entity-attached geometry.
@@ -34,8 +35,14 @@ Cubic splits its pure Java 17 geometry/physics core from both-side Minecraft col
   - `RenderOptions`: Emissive, Nether directional shading, vanilla shading toggle, and continuous `withOffset` options.
   - `ShaderCompat`: Cached reflection bridge for Iris / Oculus shader pack and shadow-pass detection.
   - `TextureSampler`: Arbitrary `W×H` ARGB texture reader with negative caching for missing resources, `4096×4096` safety bounds, and resource-reload (`F3+T`) cache clearing (on MC 26.3, vanilla skins/capes are read from `DynamicTexture#getPixels()`, while GPU readback for custom non-`DynamicTexture` subclasses returns `null`).
+- `com.kuronami.cubic.compat.geckolib.v1.*` (Optional soft-isolated GeckoLib 4/5 client bridge — zero hard dependency, never class-loaded when GeckoLib is absent):
+  - `GeoPoseBridge`: Extracts live `RigPose` from GeckoLib 4 (`BakedGeoModel`/`GeoBone`) or GeckoLib 5 (`BakedGeoModel`/`BoneSnapshots`), preserving rotations, translations, scales, and `hideSelf`/`hideSubtree` visibility semantics.
+  - `GeoPhysicsAttachment`: Pins `ClothSim`, `RopeSim`, or `PendulumSim` to live GeckoLib bones with automatic bone `PartCapsule` push-out colliders and immutable `VoxelFrame` output.
+  - `CubicGeoRenderLayer`: One-line `GeoRenderLayer` compositing per-instance physics attachments (`VoxelFrame` baked with FPS-independent per-instance `dt` and shadow-pass guards) and selective 1/16 grid-locked bone frames onto any existing GeckoLib renderer.
+  - `CubicGeoBlockRenderer` / `CubicGeoEntityRenderer`: Drop-in GeckoLib block/entity renderer replacements supporting both per-bone cubic overrides and full/masked world-grid-locked rasterization (`withFullGridLock`, `withPartMask`, `GridLockMode`, pre-render cancel / invisibility / `reRender` guards, and shader shadow passes; note that `CubicGeoRenderLayer` does not receive entity tint color from GeckoLib's layer callback).
+  - `CubicMolangBridge`: Exposes `WorldWind` and custom runtime variables back into GeckoLib `MathParser` (`ThreadLocal` stack scopes on GeckoLib 4; `ControllerState` + `DataTicket` on GeckoLib 5).
 
-Note: Depend only on `com.kuronami.cubic.api.*`, `com.kuronami.cubic.common.v1.*`, and `com.kuronami.cubic.client.v1.*`. Classes under `com.kuronami.cubic.internal.*` are private and may change without notice.
+Note: Depend only on `com.kuronami.cubic.api.*`, `com.kuronami.cubic.common.v1.*`, `com.kuronami.cubic.client.v1.*`, and (when GeckoLib is present) `com.kuronami.cubic.compat.geckolib.v1.*`. Classes under `com.kuronami.cubic.internal.*` are private and may change without notice.
 
 ## Quickstart (Rendering Inside a BlockEntityRenderer)
 
@@ -131,6 +138,37 @@ if (clipShapes.isPureTranslation()) {
 
 On MC `26.3`, use `net.minecraft.resources.Identifier` (or the cross-version `(String modId, String path)` overloads). On Fabric with `splitEnvironmentSourceSets()`, place server-accessible `.geo.json` and `.animation.json` files under `src/main/resources`.
 
+## Composable Rig Primitives & Soft-Isolated GeckoLib 4/5 Bridge (`v1.3.0`)
+
+Four zero-dependency core primitives combine cleanly with optional GeckoLib 4 (MC 1.20.1 / 1.21.1) and GeckoLib 5 (MC 26.3) render hooks:
+
+```java
+// 1. Server-synced multi-layer crossfade animation + code pose modifiers:
+RigAnimPlayer player = new RigAnimPlayer(rig);
+player.addLayer("base", RigAnimLayer.BlendMode.OVERRIDE, PartMask.ALL);
+player.addLayer("upper", RigAnimLayer.BlendMode.OVERRIDE, PartMask.subtree(rig, "torso"));
+player.play("base", walkClip, 0.2);
+player.play("upper", swingClip, 0.15);
+player.addModifier((pose, ctx, t) -> pose.addEulerXYZ("head", headPitchRad, headYawRad, 0.0));
+player.advanceTicks(1);
+RigPose pose = player.evaluate(partialTick, MolangContext.EMPTY);
+
+// 2. Bone-attributed 1/16 voxel hitboxes & bone-local hit tracking (arrows, weakpoints, part break):
+PartTaggedCollider tagged = baker.bakePartCollider(
+    rig, pose, GridSpec.SUB_16, PartMask.ALL, List.of("shield", "horn"), prevTagged, CollisionSource.GEOMETRY_ONLY);
+CubicCollision.raycastParts(tagged, originVec, rayStart, rayEnd).ifPresent(hit -> {
+    String hitBone = hit.partName(); // e.g. "shield" or "horn" (rotated cubes auto-attributed to owner bone)
+    double[] attachedWorldPos = new double[3];
+    tagged.kinematics().worldPoint(hitBone, hit.localHitX(), hit.localHitY(), hit.localHitZ(), attachedWorldPos);
+});
+
+// 3. Soft-isolated GeckoLib 4/5 hybrid physics or full grid-locked rendering (guard with CubicGeckoLib.isAvailable()):
+if (CubicGeckoLib.isAvailable()) {
+    // Attach ClothSim/RopeSim/PendulumSim to live GeckoLib bones with automatic bone capsules,
+    // or drop in CubicGeoBlockRenderer / CubicGeoEntityRenderer with .withFullGridLock(GridSpec.SUB_16).
+}
+```
+
 ## Official Blockbench Plugin (`Cubic Voxel Preview`)
 
 The repository ships a zero-build MIT Blockbench plugin at [tools/blockbench-plugin/cubic_voxel_preview.js](tools/blockbench-plugin/cubic_voxel_preview.js) that previews the exact voxel occupancy, 3D greedy-merged collision boxes, and occupied block bounds computed by Cubic Lib (`1/1` to `1/16` presets) — including live animation pose tracking in Animate mode — without modifying Blockbench undo history.
@@ -172,14 +210,14 @@ dependencies {
 }
 ```
 
-### Local / Maven Coordinates (`1.2.0`)
+### Local / Maven Coordinates (`1.3.0`)
 
 Cubic publishes `core` (pure Java 17) and per-loader/per-MC artifacts with `sources` and `javadoc` JARs:
 
-- `com.kuronami.cubic:cubic-core:1.2.0`
-- `com.kuronami.cubic:cubic-neoforge-1.21.1:1.2.0` / `com.kuronami.cubic:cubic-fabric-1.21.1:1.2.0`
-- `com.kuronami.cubic:cubic-forge-1.20.1:1.2.0` / `com.kuronami.cubic:cubic-fabric-1.20.1:1.2.0`
-- `com.kuronami.cubic:cubic-neoforge-26.3:1.2.0` / `com.kuronami.cubic:cubic-fabric-26.3:1.2.0`
+- `com.kuronami.cubic:cubic-core:1.3.0`
+- `com.kuronami.cubic:cubic-neoforge-1.21.1:1.3.0` / `com.kuronami.cubic:cubic-fabric-1.21.1:1.3.0`
+- `com.kuronami.cubic:cubic-forge-1.20.1:1.3.0` / `com.kuronami.cubic:cubic-fabric-1.20.1:1.3.0`
+- `com.kuronami.cubic:cubic-neoforge-26.3:1.3.0` / `com.kuronami.cubic:cubic-fabric-26.3:1.3.0`
 
 Forge 1.20.1 note: `cubic-forge-1.20.1` is reobfuscated to SRG mappings. In ForgeGradle, Architectury, or Loom dev environments, declare it with `fg.deobf(...)` (for example, `implementation fg.deobf("com.kuronami.cubic:cubic-forge-1.20.1:1.2.0")` or `modImplementation("com.kuronami.cubic:cubic-forge-1.20.1:1.2.0")` when your toolchain remaps `modImplementation`).
 

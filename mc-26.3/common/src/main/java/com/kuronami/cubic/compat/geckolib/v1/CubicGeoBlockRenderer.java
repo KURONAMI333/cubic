@@ -18,7 +18,6 @@ import com.kuronami.cubic.api.voxel.VoxelFrame;
 import com.kuronami.cubic.api.voxel.VoxelTexture;
 import com.kuronami.cubic.api.wind.WindSample;
 import com.kuronami.cubic.api.wind.WorldWind;
-import com.kuronami.cubic.client.v1.CubicRenderer;
 import com.kuronami.cubic.client.v1.LightSampler;
 import com.kuronami.cubic.client.v1.RenderOptions;
 import com.kuronami.cubic.client.v1.ShaderCompat;
@@ -27,6 +26,7 @@ import com.kuronami.cubic.common.v1.CubicModels;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -65,6 +65,8 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable, R exte
 
     private final GridBaker baker = new GridBaker();
     private final List<GeoPhysicsAttachment> attachments = new ArrayList<>();
+    private final Map<Long, VoxelFrame> lastFrames =
+            GeoCompatSupport.newLruMap(GeoCompatSupport.MAX_INSTANCE_CACHE_ENTRIES);
 
     private GridSpec gridSpec = GridSpec.SUB_16;
     private GridLockMode gridLockMode = GridLockMode.WORLD_SNAPPED;
@@ -73,8 +75,6 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable, R exte
     private boolean detectEmissive = false;
     private boolean buildShadow = true;
     private WorldWind windField = WorldWind.DEFAULT;
-    private VoxelFrame lastFrame = null;
-    private long lastTickTime = Long.MIN_VALUE;
 
     public CubicGeoBlockRenderer(
             BlockEntityRendererProvider.Context context, BlockEntityType<? extends T> type) {
@@ -144,6 +144,14 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable, R exte
         return Collections.unmodifiableList(attachments);
     }
 
+    float scaleWidth() {
+        return scaleWidth;
+    }
+
+    float scaleHeight() {
+        return scaleHeight;
+    }
+
     @Override
     @SuppressWarnings({"rawtypes", "unchecked"})
     public void preRenderPass(RenderPassInfo renderPassInfo, SubmitNodeCollector collector) {
@@ -164,10 +172,10 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable, R exte
             RenderPassInfo renderPassInfo,
             OrderedSubmitNodeCollector collector,
             RenderType renderType) {
-        boolean shadowPass = ShaderCompat.isShadowPass();
-        if ((renderType == null && !shadowPass) || !(collector instanceof SubmitNodeCollector snc)) {
+        if (!renderPassInfo.willRender() || renderType == null || !(collector instanceof SubmitNodeCollector snc)) {
             return;
         }
+        boolean shadowPass = ShaderCompat.isShadowPass();
         BakedGeoModel model = renderPassInfo.model();
         if (model == null || model.isMissingno()) {
             super.submitRenderTasks(renderPassInfo, collector, renderType);
@@ -209,51 +217,38 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable, R exte
         boolean isNether = renderOptions.isNether() || (level != null && level.dimension() == Level.NETHER);
         RenderOptions effectiveOpts = resolveBlockRenderOptions(renderOptions.withNether(isNether));
 
-        VoxelFrame baked = baker.bake(rigDef, pose, gridSpec, lastFrame, buildShadow, partMask);
-        lastFrame = baked;
-        if (baked != null && baked.tileCount() > 0) {
-            if (shadowPass) {
-                CubicRenderer.drawShadow(baked, origin, cameraPos, snc, effectiveOpts);
-            } else {
-                CubicRenderer.draw(baked, origin, cameraPos, lightSampler, snc, effectiveOpts);
+        long instanceId = GeoCompatSupport.resolveBlockInstanceId(blockState, origin);
+        VoxelFrame prevFrame = lastFrames.get(instanceId);
+        VoxelFrame baked = baker.bake(rigDef, pose, gridSpec, prevFrame, buildShadow, partMask);
+        if (baked != null) {
+            lastFrames.put(instanceId, baked);
+            if (baked.tileCount() > 0) {
+                GeoCompatSupport.submitFrame(
+                        baked, origin, cameraPos, lightSampler, snc, effectiveOpts, shadowPass);
             }
         }
 
         if (!attachments.isEmpty()) {
             RigKinematics kinematics = RigKinematics.solve(rigDef, pose, PartMask.ALL);
-            long gameTime = level != null ? level.getGameTime() : 0L;
-            double timeSec = (gameTime + state.getPartialTick()) * 0.05;
-            double dt = 0.0;
-            if (!shadowPass) {
-                if (lastTickTime == Long.MIN_VALUE) {
-                    dt = 0.05;
-                } else {
-                    long deltaTicks = gameTime - lastTickTime;
-                    if (deltaTicks > 0) {
-                        dt = Math.min(0.25, deltaTicks * 0.05);
-                    }
-                }
-                lastTickTime = gameTime;
-            }
+            double nowTimeSeconds = System.nanoTime() * 1e-9;
             double rigOriginX = origin.getX();
             double rigOriginY = origin.getY();
             double rigOriginZ = origin.getZ();
             double frameOriginX = rigOriginX + effectiveOpts.offsetX();
             double frameOriginY = rigOriginY + effectiveOpts.offsetY();
             double frameOriginZ = rigOriginZ + effectiveOpts.offsetZ();
-            WindSample wind = sampleWind(level, rigOriginX, rigOriginY, rigOriginZ, timeSec);
+            WindSample wind = GeoCompatSupport.sampleWind(
+                    windField, level, rigOriginX, rigOriginY, rigOriginZ, nowTimeSeconds);
             for (GeoPhysicsAttachment attachment : attachments) {
                 VoxelFrame attFrame = attachment.stepAndBake(
+                        instanceId,
                         kinematics,
                         rigOriginX, rigOriginY, rigOriginZ,
                         frameOriginX, frameOriginY, frameOriginZ,
-                        wind, timeSec, dt, baker, buildShadow);
+                        wind, nowTimeSeconds, shadowPass, baker, buildShadow);
                 if (attFrame != null && attFrame.tileCount() > 0) {
-                    if (shadowPass) {
-                        CubicRenderer.drawShadow(attFrame, origin, cameraPos, snc, effectiveOpts);
-                    } else {
-                        CubicRenderer.draw(attFrame, origin, cameraPos, lightSampler, snc, effectiveOpts);
-                    }
+                    GeoCompatSupport.submitFrame(
+                            attFrame, origin, cameraPos, lightSampler, snc, effectiveOpts, shadowPass);
                 }
             }
         }
@@ -261,28 +256,11 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable, R exte
 
     private RenderOptions resolveBlockRenderOptions(RenderOptions base) {
         if (gridLockMode == GridLockMode.WORLD_SNAPPED) {
-            int n = gridSpec.cellsPerBlock();
-            float qx = (float) (Math.rint(base.offsetX() * n) / (double) n);
-            float qy = (float) (Math.rint(base.offsetY() * n) / (double) n);
-            float qz = (float) (Math.rint(base.offsetZ() * n) / (double) n);
+            float qx = (float) GeoCompatSupport.snapOffset(base.offsetX(), gridSpec, gridLockMode);
+            float qy = (float) GeoCompatSupport.snapOffset(base.offsetY(), gridSpec, gridLockMode);
+            float qz = (float) GeoCompatSupport.snapOffset(base.offsetZ(), gridSpec, gridLockMode);
             return base.withOffset(qx, qy, qz);
         }
         return base;
-    }
-
-    private WindSample sampleWind(
-            ClientLevel level, double x, double y, double z, double timeSec) {
-        if (level == null || windField == null) {
-            return WindSample.ZERO;
-        }
-        int dimKind = 0;
-        if (level.dimension() == Level.NETHER) {
-            dimKind = 1;
-        } else if (level.dimension() == Level.END) {
-            dimKind = 2;
-        }
-        return windField.sample(
-                x, y, z, timeSec, 1.0f,
-                level.getRainLevel(1.0f), level.getThunderLevel(1.0f), dimKind);
     }
 }

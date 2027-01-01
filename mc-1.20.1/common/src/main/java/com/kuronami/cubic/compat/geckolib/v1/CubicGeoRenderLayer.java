@@ -1,5 +1,6 @@
 package com.kuronami.cubic.compat.geckolib.v1;
 
+import com.kuronami.cubic.api.rig.GridBaker;
 import com.kuronami.cubic.api.rig.RigPose;
 import com.kuronami.cubic.api.voxel.VoxelFrame;
 import com.kuronami.cubic.client.v1.CubicRenderer;
@@ -37,6 +38,8 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
     private final Map<String, FrameSupplier> frameSuppliers = new LinkedHashMap<>();
     private final Map<String, VoxelFrame> renderedFrames = new LinkedHashMap<>();
     private final List<GeoPhysicsAttachment> attachments = new ArrayList<>();
+    private final List<VoxelFrame> attachmentFrames = new ArrayList<>();
+    private final GridBaker layerBaker = new GridBaker();
     private RenderOptions renderOptions = RenderOptions.DEFAULT;
     private float windX;
     private float windY;
@@ -125,6 +128,7 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
         framePartialTick = partialTick;
         framePrepared = false;
         renderedFrames.clear();
+        attachmentFrames.clear();
     }
 
     private void prepareFrame() {
@@ -133,11 +137,18 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
         }
         framePrepared = true;
         currentPose = GeoPoseBridge.extractPose(currentModel);
-        double ticks = currentAnimatable != null ? currentAnimatable.getTick(currentAnimatable) : 0.0;
-        double timeSeconds = ticks / 20.0 + (double) framePartialTick / 20.0;
-        double dt = 1.0 / 20.0;
+        long instanceId = currentAnimatable != null && getRenderer() != null
+                ? getRenderer().getInstanceId(currentAnimatable)
+                : 0L;
+        double nowSeconds = System.nanoTime() * 1e-9;
+        boolean shadowPass = ShaderCompat.isShadowPass();
+        attachmentFrames.clear();
         for (GeoPhysicsAttachment attachment : attachments) {
-            attachment.update(currentPose, windX, windY, windZ, timeSeconds, dt);
+            VoxelFrame frame = attachment.stepAndBake(
+                    instanceId, currentPose, windX, windY, windZ, nowSeconds, shadowPass, layerBaker);
+            if (frame != null && frame.tileCount() > 0) {
+                attachmentFrames.add(frame);
+            }
         }
         for (Map.Entry<String, FrameSupplier> entry : frameSuppliers.entrySet()) {
             VoxelFrame frame = entry.getValue().supply(currentPose, framePartialTick);
@@ -160,6 +171,9 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
             int packedOverlay) {
         prepareFrame();
         super.render(poseStack, animatable, model, renderType, bufferSource, buffer, partialTick, packedLight, packedOverlay);
+        for (VoxelFrame frame : attachmentFrames) {
+            drawFrame(frame, poseStack, packedLight, bufferSource, renderOptions);
+        }
     }
 
     @Override
@@ -173,10 +187,10 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
             float partialTick,
             int packedLight,
             int packedOverlay) {
-        super.renderForBone(poseStack, animatable, bone, renderType, bufferSource, buffer, partialTick, packedLight, packedOverlay);
-        if (bone == null) {
+        if (bone == null || bone.isHidden()) {
             return;
         }
+        super.renderForBone(poseStack, animatable, bone, renderType, bufferSource, buffer, partialTick, packedLight, packedOverlay);
         prepareFrame();
         VoxelFrame frame = renderedFrames.get(bone.getName());
         if (frame == null) {

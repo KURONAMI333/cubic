@@ -15,8 +15,10 @@ import com.kuronami.cubic.api.voxel.VoxelFrame;
 import com.kuronami.cubic.api.voxel.VoxelTexture;
 import com.kuronami.cubic.api.wind.WindSample;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -58,19 +60,38 @@ public final class GeoPhysicsAttachment {
     private final int[] colorPattern;
     private final int patternRepeatVoxels;
 
-    private final ClothSim clothSim;
-    private final RopeSim ropeSim;
-    private final PendulumSim pendulumSim;
-    private final MotionStep stepScratch = new MotionStep();
+    private final ClothConfig clothConfig;
+    private final RopeConfig ropeConfig;
+    private final PendulumConfig pendulumConfig;
     private final GridBaker ownedBaker = new GridBaker();
+    private final Map<Long, InstanceState> instanceStates =
+            GeoCompatSupport.newLruMap(GeoCompatSupport.MAX_INSTANCE_CACHE_ENTRIES);
 
-    private VoxelFrame lastFrame = VoxelFrame.EMPTY;
-    private double lastAnchorX = Double.NaN;
-    private double lastAnchorY = Double.NaN;
-    private double lastAnchorZ = Double.NaN;
-    private double lastFrameOriginX = Double.NaN;
-    private double lastFrameOriginY = Double.NaN;
-    private double lastFrameOriginZ = Double.NaN;
+    private static final class InstanceState {
+        final ClothSim clothSim;
+        final RopeSim ropeSim;
+        final PendulumSim pendulumSim;
+        final MotionStep stepScratch = new MotionStep();
+
+        VoxelFrame lastFrame = VoxelFrame.EMPTY;
+        double lastAnchorX = Double.NaN;
+        double lastAnchorY = Double.NaN;
+        double lastAnchorZ = Double.NaN;
+        double lastFrameOriginX = Double.NaN;
+        double lastFrameOriginY = Double.NaN;
+        double lastFrameOriginZ = Double.NaN;
+        double lastTimeSeconds = Double.NaN;
+
+        InstanceState(
+                Kind kind,
+                ClothConfig clothConfig,
+                RopeConfig ropeConfig,
+                PendulumConfig pendulumConfig) {
+            this.clothSim = kind == Kind.CLOTH ? new ClothSim(clothConfig) : null;
+            this.ropeSim = kind == Kind.ROPE ? new RopeSim(ropeConfig) : null;
+            this.pendulumSim = kind == Kind.PENDULUM ? new PendulumSim(pendulumConfig) : null;
+        }
+    }
 
     private GeoPhysicsAttachment(
             Kind kind,
@@ -95,9 +116,9 @@ public final class GeoPhysicsAttachment {
             VoxelTexture texture,
             int[] colorPattern,
             int patternRepeatVoxels,
-            ClothSim clothSim,
-            RopeSim ropeSim,
-            PendulumSim pendulumSim) {
+            ClothConfig clothConfig,
+            RopeConfig ropeConfig,
+            PendulumConfig pendulumConfig) {
         this.kind = kind;
         this.spec = spec;
         this.anchorBone = anchorBone;
@@ -120,9 +141,9 @@ public final class GeoPhysicsAttachment {
         this.texture = texture;
         this.colorPattern = colorPattern;
         this.patternRepeatVoxels = patternRepeatVoxels;
-        this.clothSim = clothSim;
-        this.ropeSim = ropeSim;
-        this.pendulumSim = pendulumSim;
+        this.clothConfig = clothConfig;
+        this.ropeConfig = ropeConfig;
+        this.pendulumConfig = pendulumConfig;
     }
 
     /**
@@ -186,8 +207,87 @@ public final class GeoPhysicsAttachment {
     }
 
     /**
-     * Steps the physics simulation against {@code kinematics} and returns an immutable
-     * {@link VoxelFrame} positioned relative to {@code (frameOriginX, frameOriginY, frameOriginZ)}.
+     * Steps the physics simulation for a specific {@code instanceId} using wall/game time
+     * {@code nowTimeSeconds}, returning the cached immutable {@link VoxelFrame} unchanged when
+     * {@code shadowPass} is {@code true} or elapsed {@code rawDt <= 1e-6}.
+     */
+    public VoxelFrame stepAndBake(
+            long instanceId,
+            RigKinematics kinematics,
+            BlockPos worldOrigin,
+            WindSample wind,
+            double nowTimeSeconds,
+            boolean shadowPass,
+            GridBaker baker) {
+        Objects.requireNonNull(worldOrigin, "worldOrigin");
+        double ox = worldOrigin.getX();
+        double oy = worldOrigin.getY();
+        double oz = worldOrigin.getZ();
+        return stepAndBake(
+                instanceId, kinematics,
+                ox, oy, oz, ox, oy, oz,
+                wind, nowTimeSeconds, shadowPass, baker, true);
+    }
+
+    /**
+     * Steps the physics simulation for a specific {@code instanceId} against {@code kinematics},
+     * separating per-instance simulation state and {@code dt} tracking via a 256-entry LRU cache.
+     *
+     * <p>On the first call for {@code instanceId}, performs initial placement and initial bake
+     * without advancing time. When {@code shadowPass} is {@code true} or
+     * {@code nowTimeSeconds - lastTimeSeconds <= 1e-6}, returns the cached immutable
+     * {@link VoxelFrame} without stepping physics.
+     */
+    public VoxelFrame stepAndBake(
+            long instanceId,
+            RigKinematics kinematics,
+            double rigOriginX,
+            double rigOriginY,
+            double rigOriginZ,
+            double frameOriginX,
+            double frameOriginY,
+            double frameOriginZ,
+            WindSample wind,
+            double nowTimeSeconds,
+            boolean shadowPass,
+            GridBaker baker,
+            boolean buildShadow) {
+        Objects.requireNonNull(kinematics, "kinematics");
+        Objects.requireNonNull(baker, "baker");
+
+        InstanceState state = getOrCreateState(instanceId);
+        synchronized (state) {
+            if (shadowPass) {
+                return state.lastFrame;
+            }
+            double effectiveTime = Double.isFinite(nowTimeSeconds) ? nowTimeSeconds : 0.0;
+            double dt;
+            if (Double.isNaN(state.lastTimeSeconds)) {
+                dt = 0.0;
+                state.lastTimeSeconds = effectiveTime;
+            } else {
+                if (!Double.isFinite(nowTimeSeconds)) {
+                    return state.lastFrame;
+                }
+                double rawDt = nowTimeSeconds - state.lastTimeSeconds;
+                if (rawDt <= 1e-6) {
+                    return state.lastFrame;
+                }
+                dt = Math.min(rawDt, 0.1);
+                state.lastTimeSeconds = nowTimeSeconds;
+            }
+            return stepAndBakeState(
+                    state, kinematics,
+                    rigOriginX, rigOriginY, rigOriginZ,
+                    frameOriginX, frameOriginY, frameOriginZ,
+                    wind, effectiveTime, dt, baker, buildShadow);
+        }
+    }
+
+    /**
+     * Steps the physics simulation against {@code kinematics} (default {@code instanceId = 0L}) and
+     * returns an immutable {@link VoxelFrame} positioned relative to
+     * {@code (frameOriginX, frameOriginY, frameOriginZ)}.
      */
     public VoxelFrame stepAndBake(
             RigKinematics kinematics,
@@ -208,8 +308,9 @@ public final class GeoPhysicsAttachment {
     }
 
     /**
-     * Steps the physics simulation against {@code kinematics} using the caller's {@link GridBaker}
-     * and returns an immutable {@link VoxelFrame} ready for {@code CubicRenderer.draw}.
+     * Steps the physics simulation against {@code kinematics} (default {@code instanceId = 0L})
+     * using the caller's {@link GridBaker} and returns an immutable {@link VoxelFrame} ready for
+     * {@code CubicRenderer.draw}.
      */
     public VoxelFrame stepAndBake(
             RigKinematics kinematics,
@@ -227,6 +328,42 @@ public final class GeoPhysicsAttachment {
         Objects.requireNonNull(kinematics, "kinematics");
         Objects.requireNonNull(baker, "baker");
 
+        InstanceState state = getOrCreateState(0L);
+        synchronized (state) {
+            return stepAndBakeState(
+                    state, kinematics,
+                    rigOriginX, rigOriginY, rigOriginZ,
+                    frameOriginX, frameOriginY, frameOriginZ,
+                    wind, timeSec, dt, baker, buildShadow);
+        }
+    }
+
+    private InstanceState getOrCreateState(long instanceId) {
+        synchronized (instanceStates) {
+            InstanceState existing = instanceStates.get(instanceId);
+            if (existing != null) {
+                return existing;
+            }
+            InstanceState created = new InstanceState(kind, clothConfig, ropeConfig, pendulumConfig);
+            instanceStates.put(instanceId, created);
+            return created;
+        }
+    }
+
+    private VoxelFrame stepAndBakeState(
+            InstanceState state,
+            RigKinematics kinematics,
+            double rigOriginX,
+            double rigOriginY,
+            double rigOriginZ,
+            double frameOriginX,
+            double frameOriginY,
+            double frameOriginZ,
+            WindSample wind,
+            double timeSec,
+            double dt,
+            GridBaker baker,
+            boolean buildShadow) {
         Optional<Vec3> anchorOpt = GeoPoseBridge.extractBoneWorldPoint(
                 kinematics, anchorBone,
                 anchorLocalX, anchorLocalY, anchorLocalZ,
@@ -237,46 +374,47 @@ public final class GeoPhysicsAttachment {
         Vec3 anchor = anchorOpt.get();
 
         WindSample effectiveWind = wind != null ? wind : WindSample.ZERO;
-        stepScratch.clearAllConstraints();
-        stepScratch.setWind(effectiveWind.x(), effectiveWind.y(), effectiveWind.z());
-        stepScratch.timeSec = Double.isFinite(timeSec) ? timeSec : 0.0;
-        stepScratch.dt = Double.isFinite(dt) && dt > 0.0 ? dt : 0.0;
+        state.stepScratch.clearAllConstraints();
+        state.stepScratch.setWind(effectiveWind.x(), effectiveWind.y(), effectiveWind.z());
+        state.stepScratch.timeSec = Double.isFinite(timeSec) ? timeSec : 0.0;
+        state.stepScratch.dt = Double.isFinite(dt) && dt > 0.0 ? dt : 0.0;
 
         if (colliderBones != null && colliderBones.length > 0) {
             GeoPoseBridge.applyBoneCapsules(
-                    kinematics, stepScratch,
+                    kinematics, state.stepScratch,
                     rigOriginX, rigOriginY, rigOriginZ,
                     capsulePadding, colliderBones);
         }
 
-        boolean originMoved = Double.compare(lastFrameOriginX, frameOriginX) != 0
-                || Double.compare(lastFrameOriginY, frameOriginY) != 0
-                || Double.compare(lastFrameOriginZ, frameOriginZ) != 0;
+        boolean originMoved = Double.compare(state.lastFrameOriginX, frameOriginX) != 0
+                || Double.compare(state.lastFrameOriginY, frameOriginY) != 0
+                || Double.compare(state.lastFrameOriginZ, frameOriginZ) != 0;
 
         VoxelFrame baked = switch (kind) {
             case CLOTH -> stepAndBakeCloth(
-                    kinematics, anchor, frameOriginX, frameOriginY, frameOriginZ,
-                    stepScratch.dt, originMoved, baker, buildShadow);
+                    state, kinematics, anchor, frameOriginX, frameOriginY, frameOriginZ,
+                    state.stepScratch.dt, originMoved, baker, buildShadow);
             case ROPE -> stepAndBakeRope(
-                    kinematics, anchor, rigOriginX, rigOriginY, rigOriginZ,
+                    state, kinematics, anchor, rigOriginX, rigOriginY, rigOriginZ,
                     frameOriginX, frameOriginY, frameOriginZ,
                     originMoved, baker, buildShadow);
             case PENDULUM -> stepAndBakePendulum(
-                    anchor, frameOriginX, frameOriginY, frameOriginZ,
+                    state, anchor, frameOriginX, frameOriginY, frameOriginZ,
                     originMoved, baker, buildShadow);
         };
 
-        lastAnchorX = anchor.x;
-        lastAnchorY = anchor.y;
-        lastAnchorZ = anchor.z;
-        lastFrameOriginX = frameOriginX;
-        lastFrameOriginY = frameOriginY;
-        lastFrameOriginZ = frameOriginZ;
-        lastFrame = baked;
+        state.lastAnchorX = anchor.x;
+        state.lastAnchorY = anchor.y;
+        state.lastAnchorZ = anchor.z;
+        state.lastFrameOriginX = frameOriginX;
+        state.lastFrameOriginY = frameOriginY;
+        state.lastFrameOriginZ = frameOriginZ;
+        state.lastFrame = baked;
         return baked;
     }
 
     private VoxelFrame stepAndBakeCloth(
+            InstanceState state,
             RigKinematics kinematics,
             Vec3 anchor,
             double frameOriginX,
@@ -289,10 +427,10 @@ public final class GeoPhysicsAttachment {
         double velX = 0.0;
         double velY = 0.0;
         double velZ = 0.0;
-        if (Double.isFinite(lastAnchorX) && dt > 1e-6) {
-            velX = (anchor.x - lastAnchorX) / dt;
-            velY = (anchor.y - lastAnchorY) / dt;
-            velZ = (anchor.z - lastAnchorZ) / dt;
+        if (Double.isFinite(state.lastAnchorX) && dt > 1e-6) {
+            velX = (anchor.x - state.lastAnchorX) / dt;
+            velY = (anchor.y - state.lastAnchorY) / dt;
+            velZ = (anchor.z - state.lastAnchorZ) / dt;
         }
 
         Optional<Vec3> rightOpt = GeoPoseBridge.extractBoneDirection(
@@ -317,17 +455,18 @@ public final class GeoPhysicsAttachment {
             }
         }
 
-        boolean changed = clothSim.stepMovingPinStrip(
-                stepScratch,
+        ClothSim sim = state.clothSim;
+        boolean changed = sim.stepMovingPinStrip(
+                state.stepScratch,
                 anchor.x, anchor.y, anchor.z,
                 rx, rz,
                 bnx, bny, bnz, backPlaneOffset,
                 velX, velY, velZ);
-        if (!changed && !originMoved && lastFrame != VoxelFrame.EMPTY) {
-            return lastFrame;
+        if (!changed && !originMoved && state.lastFrame != VoxelFrame.EMPTY) {
+            return state.lastFrame;
         }
 
-        double[] worldStable = clothSim.stablePositions();
+        double[] worldStable = sim.stablePositions();
         double[] local = new double[worldStable.length];
         for (int i = 0; i < worldStable.length; i += 3) {
             local[i] = worldStable[i] - frameOriginX;
@@ -336,12 +475,13 @@ public final class GeoPhysicsAttachment {
         }
         return baker.bakeCustom(
                 spec,
-                lastFrame == VoxelFrame.EMPTY ? null : lastFrame,
+                state.lastFrame == VoxelFrame.EMPTY ? null : state.lastFrame,
                 buildShadow,
-                writer -> writer.drawClothGrid(local, clothSim.cols(), clothSim.rows(), texture));
+                writer -> writer.drawClothGrid(local, sim.cols(), sim.rows(), texture));
     }
 
     private VoxelFrame stepAndBakeRope(
+            InstanceState state,
             RigKinematics kinematics,
             Vec3 start,
             double rigOriginX,
@@ -361,14 +501,15 @@ public final class GeoPhysicsAttachment {
             return VoxelFrame.EMPTY;
         }
         Vec3 end = endOpt.get();
-        boolean changed = ropeSim.step(
+        RopeSim sim = state.ropeSim;
+        boolean changed = sim.step(
                 start.x, start.y, start.z,
                 end.x, end.y, end.z,
-                stepScratch, slackFactor);
-        if (!changed && !originMoved && lastFrame != VoxelFrame.EMPTY) {
-            return lastFrame;
+                state.stepScratch, slackFactor);
+        if (!changed && !originMoved && state.lastFrame != VoxelFrame.EMPTY) {
+            return state.lastFrame;
         }
-        double[] worldStable = ropeSim.stablePositions();
+        double[] worldStable = sim.stablePositions();
         double[] local = new double[worldStable.length];
         for (int i = 0; i < worldStable.length; i += 3) {
             local[i] = worldStable[i] - frameOriginX;
@@ -377,12 +518,13 @@ public final class GeoPhysicsAttachment {
         }
         return baker.bakeCustom(
                 spec,
-                lastFrame == VoxelFrame.EMPTY ? null : lastFrame,
+                state.lastFrame == VoxelFrame.EMPTY ? null : state.lastFrame,
                 buildShadow,
-                writer -> writer.drawPolyline(local, ropeSim.nodeCount(), colorPattern, patternRepeatVoxels));
+                writer -> writer.drawPolyline(local, sim.nodeCount(), colorPattern, patternRepeatVoxels));
     }
 
     private VoxelFrame stepAndBakePendulum(
+            InstanceState state,
             Vec3 anchor,
             double frameOriginX,
             double frameOriginY,
@@ -390,17 +532,18 @@ public final class GeoPhysicsAttachment {
             boolean originMoved,
             GridBaker baker,
             boolean buildShadow) {
-        boolean changed = pendulumSim.step(
-                stepScratch.windX, stepScratch.windY, stepScratch.windZ,
-                stepScratch.timeSec, stepScratch.dt);
-        boolean anchorMoved = Double.compare(lastAnchorX, anchor.x) != 0
-                || Double.compare(lastAnchorY, anchor.y) != 0
-                || Double.compare(lastAnchorZ, anchor.z) != 0;
-        if (!changed && !anchorMoved && !originMoved && lastFrame != VoxelFrame.EMPTY) {
-            return lastFrame;
+        PendulumSim sim = state.pendulumSim;
+        boolean changed = sim.step(
+                state.stepScratch.windX, state.stepScratch.windY, state.stepScratch.windZ,
+                state.stepScratch.timeSec, state.stepScratch.dt);
+        boolean anchorMoved = Double.compare(state.lastAnchorX, anchor.x) != 0
+                || Double.compare(state.lastAnchorY, anchor.y) != 0
+                || Double.compare(state.lastAnchorZ, anchor.z) != 0;
+        if (!changed && !anchorMoved && !originMoved && state.lastFrame != VoxelFrame.EMPTY) {
+            return state.lastFrame;
         }
         double[] tipOffset = new double[3];
-        pendulumSim.stablePointAt(pendulumSim.config().length(), tipOffset);
+        sim.stablePointAt(sim.config().length(), tipOffset);
         double x0 = anchor.x - frameOriginX;
         double y0 = anchor.y - frameOriginY;
         double z0 = anchor.z - frameOriginZ;
@@ -410,7 +553,7 @@ public final class GeoPhysicsAttachment {
         double[] line = { x0, y0, z0, x1, y1, z1 };
         return baker.bakeCustom(
                 spec,
-                lastFrame == VoxelFrame.EMPTY ? null : lastFrame,
+                state.lastFrame == VoxelFrame.EMPTY ? null : state.lastFrame,
                 buildShadow,
                 writer -> writer.drawPolyline(line, 2, colorPattern, patternRepeatVoxels));
     }
@@ -428,26 +571,20 @@ public final class GeoPhysicsAttachment {
     }
 
     public VoxelFrame currentFrame() {
-        return lastFrame;
+        return currentFrame(0L);
+    }
+
+    public VoxelFrame currentFrame(long instanceId) {
+        InstanceState state = instanceStates.get(instanceId);
+        return state != null ? state.lastFrame : VoxelFrame.EMPTY;
+    }
+
+    public void reset(long instanceId) {
+        instanceStates.remove(instanceId);
     }
 
     public void reset() {
-        if (clothSim != null) {
-            clothSim.reset();
-        }
-        if (ropeSim != null) {
-            ropeSim.reset();
-        }
-        if (pendulumSim != null) {
-            pendulumSim.reset();
-        }
-        lastFrame = VoxelFrame.EMPTY;
-        lastAnchorX = Double.NaN;
-        lastAnchorY = Double.NaN;
-        lastAnchorZ = Double.NaN;
-        lastFrameOriginX = Double.NaN;
-        lastFrameOriginY = Double.NaN;
-        lastFrameOriginZ = Double.NaN;
+        instanceStates.clear();
         ownedBaker.trimPool();
     }
 
@@ -518,7 +655,7 @@ public final class GeoPhysicsAttachment {
                     backNx, backNy, backNz, backOffset,
                     1.0, capsulePadding, colliderBones,
                     texture, null, 1,
-                    new ClothSim(config), null, null);
+                    config, null, null);
         }
     }
 
@@ -599,7 +736,7 @@ public final class GeoPhysicsAttachment {
                     1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                     slackFactor, capsulePadding, colliderBones,
                     null, colorPattern, patternRepeatVoxels,
-                    null, new RopeSim(config), null);
+                    null, config, null);
         }
     }
 
@@ -662,7 +799,7 @@ public final class GeoPhysicsAttachment {
                     1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                     1.0, capsulePadding, colliderBones,
                     null, colorPattern, patternRepeatVoxels,
-                    null, null, new PendulumSim(config));
+                    null, null, config);
         }
     }
 }

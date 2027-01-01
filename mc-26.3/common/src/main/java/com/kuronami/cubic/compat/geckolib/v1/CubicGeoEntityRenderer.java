@@ -19,7 +19,6 @@ import com.kuronami.cubic.api.voxel.VoxelFrame;
 import com.kuronami.cubic.api.voxel.VoxelTexture;
 import com.kuronami.cubic.api.wind.WindSample;
 import com.kuronami.cubic.api.wind.WorldWind;
-import com.kuronami.cubic.client.v1.CubicRenderer;
 import com.kuronami.cubic.client.v1.LightSampler;
 import com.kuronami.cubic.client.v1.RenderOptions;
 import com.kuronami.cubic.client.v1.ShaderCompat;
@@ -27,6 +26,7 @@ import com.kuronami.cubic.client.v1.TextureSampler;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -65,6 +65,8 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable, R extends 
 
     private final GridBaker baker = new GridBaker();
     private final List<GeoPhysicsAttachment> attachments = new ArrayList<>();
+    private final Map<Long, VoxelFrame> lastFrames =
+            GeoCompatSupport.newLruMap(GeoCompatSupport.MAX_INSTANCE_CACHE_ENTRIES);
 
     private GridSpec gridSpec = GridSpec.SUB_16;
     private GridLockMode gridLockMode = GridLockMode.ENTITY_TRANSLATED;
@@ -73,8 +75,6 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable, R extends 
     private boolean detectEmissive = false;
     private boolean buildShadow = true;
     private WorldWind windField = WorldWind.DEFAULT;
-    private VoxelFrame lastFrame = null;
-    private long lastTickTime = Long.MIN_VALUE;
 
     public CubicGeoEntityRenderer(
             EntityRendererProvider.Context context, EntityType<? extends T> type) {
@@ -144,6 +144,14 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable, R extends 
         return Collections.unmodifiableList(attachments);
     }
 
+    float scaleWidth() {
+        return scaleWidth;
+    }
+
+    float scaleHeight() {
+        return scaleHeight;
+    }
+
     @Override
     @SuppressWarnings({"rawtypes", "unchecked"})
     public void preRenderPass(RenderPassInfo renderPassInfo, SubmitNodeCollector collector) {
@@ -164,10 +172,10 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable, R extends 
             RenderPassInfo renderPassInfo,
             OrderedSubmitNodeCollector collector,
             RenderType renderType) {
-        boolean shadowPass = ShaderCompat.isShadowPass();
-        if ((renderType == null && !shadowPass) || !(collector instanceof SubmitNodeCollector snc)) {
+        if (!renderPassInfo.willRender() || renderType == null || !(collector instanceof SubmitNodeCollector snc)) {
             return;
         }
+        boolean shadowPass = ShaderCompat.isShadowPass();
         BakedGeoModel model = renderPassInfo.model();
         if (model == null || model.isMissingno()) {
             super.submitRenderTasks(renderPassInfo, collector, renderType);
@@ -197,29 +205,15 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable, R extends 
         float livingScale = entityState instanceof LivingEntityRenderState living ? living.scale : 1.0f;
         ModelPlacement placement = ModelPlacement.entityYaw(bodyYaw)
                 .withScale(scaleWidth * livingScale, scaleHeight * livingScale);
-        VoxelRigDef rigDef = GeoPoseBridge.toVoxelRigDef(model, texture, placement, detectEmissive);
+        VoxelRigDef rigDef = GeoPoseBridge.buildVoxelRigDef(model, texture, placement, detectEmissive);
 
         double wx = entityState.x;
         double wy = entityState.y;
         double wz = entityState.z;
         BlockPos origin = BlockPos.containing(wx, wy, wz);
-        double residualX = wx - origin.getX();
-        double residualY = wy - origin.getY();
-        double residualZ = wz - origin.getZ();
-
-        double offX;
-        double offY;
-        double offZ;
-        if (gridLockMode == GridLockMode.WORLD_SNAPPED) {
-            int n = gridSpec.cellsPerBlock();
-            offX = Math.rint(residualX * n) / (double) n;
-            offY = Math.rint(residualY * n) / (double) n;
-            offZ = Math.rint(residualZ * n) / (double) n;
-        } else {
-            offX = residualX;
-            offY = residualY;
-            offZ = residualZ;
-        }
+        double offX = GeoCompatSupport.snapOffset(wx - origin.getX(), gridSpec, gridLockMode);
+        double offY = GeoCompatSupport.snapOffset(wy - origin.getY(), gridSpec, gridLockMode);
+        double offZ = GeoCompatSupport.snapOffset(wz - origin.getZ(), gridSpec, gridLockMode);
 
         Vec3 cameraPos = renderPassInfo.cameraState() != null && renderPassInfo.cameraState().pos != null
                 ? renderPassInfo.cameraState().pos
@@ -237,66 +231,36 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable, R extends 
                         (float) (renderOptions.offsetY() + offY),
                         (float) (renderOptions.offsetZ() + offZ));
 
-        VoxelFrame baked = baker.bake(rigDef, pose, gridSpec, lastFrame, buildShadow, partMask);
-        lastFrame = baked;
-        if (baked != null && baked.tileCount() > 0) {
-            if (shadowPass) {
-                CubicRenderer.drawShadow(baked, origin, cameraPos, snc, effectiveOpts);
-            } else {
-                CubicRenderer.draw(baked, origin, cameraPos, lightSampler, snc, effectiveOpts);
+        long instanceId = GeoCompatSupport.resolveEntityInstanceId(state);
+        VoxelFrame prevFrame = lastFrames.get(instanceId);
+        VoxelFrame baked = baker.bake(rigDef, pose, gridSpec, prevFrame, buildShadow, partMask);
+        if (baked != null) {
+            lastFrames.put(instanceId, baked);
+            if (baked.tileCount() > 0) {
+                GeoCompatSupport.submitFrame(
+                        baked, origin, cameraPos, lightSampler, snc, effectiveOpts, shadowPass);
             }
         }
 
         if (!attachments.isEmpty()) {
             RigKinematics kinematics = RigKinematics.solve(rigDef, pose, PartMask.ALL);
-            long gameTime = level != null ? level.getGameTime() : 0L;
-            double timeSec = (gameTime + state.getPartialTick()) * 0.05;
-            double dt = 0.0;
-            if (!shadowPass) {
-                if (lastTickTime == Long.MIN_VALUE) {
-                    dt = 0.05;
-                } else {
-                    long deltaTicks = gameTime - lastTickTime;
-                    if (deltaTicks > 0) {
-                        dt = Math.min(0.25, deltaTicks * 0.05);
-                    }
-                }
-                lastTickTime = gameTime;
-            }
+            double nowTimeSeconds = System.nanoTime() * 1e-9;
             double frameOriginX = origin.getX() + effectiveOpts.offsetX();
             double frameOriginY = origin.getY() + effectiveOpts.offsetY();
             double frameOriginZ = origin.getZ() + effectiveOpts.offsetZ();
-            WindSample wind = sampleWind(level, wx, wy, wz, timeSec);
+            WindSample wind = GeoCompatSupport.sampleWind(windField, level, wx, wy, wz, nowTimeSeconds);
             for (GeoPhysicsAttachment attachment : attachments) {
                 VoxelFrame attFrame = attachment.stepAndBake(
+                        instanceId,
                         kinematics,
                         wx, wy, wz,
                         frameOriginX, frameOriginY, frameOriginZ,
-                        wind, timeSec, dt, baker, buildShadow);
+                        wind, nowTimeSeconds, shadowPass, baker, buildShadow);
                 if (attFrame != null && attFrame.tileCount() > 0) {
-                    if (shadowPass) {
-                        CubicRenderer.drawShadow(attFrame, origin, cameraPos, snc, effectiveOpts);
-                    } else {
-                        CubicRenderer.draw(attFrame, origin, cameraPos, lightSampler, snc, effectiveOpts);
-                    }
+                    GeoCompatSupport.submitFrame(
+                            attFrame, origin, cameraPos, lightSampler, snc, effectiveOpts, shadowPass);
                 }
             }
         }
-    }
-
-    private WindSample sampleWind(
-            ClientLevel level, double x, double y, double z, double timeSec) {
-        if (level == null || windField == null) {
-            return WindSample.ZERO;
-        }
-        int dimKind = 0;
-        if (level.dimension() == Level.NETHER) {
-            dimKind = 1;
-        } else if (level.dimension() == Level.END) {
-            dimKind = 2;
-        }
-        return windField.sample(
-                x, y, z, timeSec, 1.0f,
-                level.getRainLevel(1.0f), level.getThunderLevel(1.0f), dimKind);
     }
 }

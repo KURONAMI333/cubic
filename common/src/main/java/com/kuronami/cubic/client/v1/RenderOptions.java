@@ -1,11 +1,13 @@
 package com.kuronami.cubic.client.v1;
 
+import net.minecraft.client.renderer.texture.OverlayTexture;
+
 /**
  * Immutable rendering options for {@link CubicRenderer}.
  */
 public final class RenderOptions {
 
-    /** Default options: non-emissive, Overworld shading, vanilla directional shade enabled, zero offset. */
+    /** Default options: non-emissive, Overworld shading, vanilla directional shade enabled, zero offset, opaque white, no overlay. */
     public static final RenderOptions DEFAULT = builder().build();
 
     /** Default Nether options: same as {@link #DEFAULT} with {@code isNether = true}. */
@@ -17,6 +19,11 @@ public final class RenderOptions {
     private final float offsetX;
     private final float offsetY;
     private final float offsetZ;
+    private final int red;
+    private final int green;
+    private final int blue;
+    private final int alpha;
+    private final int packedOverlay;
 
     private RenderOptions(
             boolean forceEmissive,
@@ -24,13 +31,23 @@ public final class RenderOptions {
             boolean vanillaDirectionalShade,
             float offsetX,
             float offsetY,
-            float offsetZ) {
+            float offsetZ,
+            int red,
+            int green,
+            int blue,
+            int alpha,
+            int packedOverlay) {
         this.forceEmissive = forceEmissive;
         this.isNether = isNether;
         this.vanillaDirectionalShade = vanillaDirectionalShade;
         this.offsetX = offsetX;
         this.offsetY = offsetY;
         this.offsetZ = offsetZ;
+        this.red = clampColor(red);
+        this.green = clampColor(green);
+        this.blue = clampColor(blue);
+        this.alpha = clampColor(alpha);
+        this.packedOverlay = packedOverlay;
     }
 
     /**
@@ -66,32 +83,88 @@ public final class RenderOptions {
         return offsetZ;
     }
 
+    public int red() {
+        return red;
+    }
+
+    public int green() {
+        return green;
+    }
+
+    public int blue() {
+        return blue;
+    }
+
+    public int alpha() {
+        return alpha;
+    }
+
+    public int packedOverlay() {
+        return packedOverlay;
+    }
+
     /**
      * Returns a copy of these options with the given translation offset.
      */
     public RenderOptions withOffset(float x, float y, float z) {
-        return new RenderOptions(forceEmissive, isNether, vanillaDirectionalShade, x, y, z);
+        return new RenderOptions(
+                forceEmissive, isNether, vanillaDirectionalShade, x, y, z,
+                red, green, blue, alpha, packedOverlay);
     }
 
     /**
      * Returns a copy of these options with the given Nether shading flag.
      */
     public RenderOptions withNether(boolean isNether) {
-        return new RenderOptions(forceEmissive, isNether, vanillaDirectionalShade, offsetX, offsetY, offsetZ);
+        return new RenderOptions(
+                forceEmissive, isNether, vanillaDirectionalShade, offsetX, offsetY, offsetZ,
+                red, green, blue, alpha, packedOverlay);
     }
 
     /**
      * Returns a copy of these options with the given vanilla directional shade toggle.
      */
     public RenderOptions withVanillaDirectionalShade(boolean vanillaDirectionalShade) {
-        return new RenderOptions(forceEmissive, isNether, vanillaDirectionalShade, offsetX, offsetY, offsetZ);
+        return new RenderOptions(
+                forceEmissive, isNether, vanillaDirectionalShade, offsetX, offsetY, offsetZ,
+                red, green, blue, alpha, packedOverlay);
     }
 
     /**
      * Returns a copy of these options with the given force-emissive toggle.
      */
     public RenderOptions withForceEmissive(boolean forceEmissive) {
-        return new RenderOptions(forceEmissive, isNether, vanillaDirectionalShade, offsetX, offsetY, offsetZ);
+        return new RenderOptions(
+                forceEmissive, isNether, vanillaDirectionalShade, offsetX, offsetY, offsetZ,
+                red, green, blue, alpha, packedOverlay);
+    }
+
+    /**
+     * Returns a copy of these options tinted by the given ARGB color. Vertex colors are multiplied
+     * by the RGB channels and the alpha channel is used directly for translucency.
+     */
+    public RenderOptions withColor(int argb) {
+        return new RenderOptions(
+                forceEmissive, isNether, vanillaDirectionalShade, offsetX, offsetY, offsetZ,
+                (argb >> 16) & 0xFF,
+                (argb >> 8) & 0xFF,
+                argb & 0xFF,
+                (argb >>> 24) & 0xFF,
+                packedOverlay);
+    }
+
+    /**
+     * Returns a copy of these options with the given packed overlay value
+     * (for example damage flash or burning).
+     */
+    public RenderOptions withOverlay(int packedOverlay) {
+        return new RenderOptions(
+                forceEmissive, isNether, vanillaDirectionalShade, offsetX, offsetY, offsetZ,
+                red, green, blue, alpha, packedOverlay);
+    }
+
+    private static int clampColor(int value) {
+        return Math.max(0, Math.min(255, value));
     }
 
     @Override
@@ -107,7 +180,12 @@ public final class RenderOptions {
                 && vanillaDirectionalShade == other.vanillaDirectionalShade
                 && Float.compare(offsetX, other.offsetX) == 0
                 && Float.compare(offsetY, other.offsetY) == 0
-                && Float.compare(offsetZ, other.offsetZ) == 0;
+                && Float.compare(offsetZ, other.offsetZ) == 0
+                && red == other.red
+                && green == other.green
+                && blue == other.blue
+                && alpha == other.alpha
+                && packedOverlay == other.packedOverlay;
     }
 
     @Override
@@ -118,6 +196,11 @@ public final class RenderOptions {
         h = 31 * h + Float.hashCode(offsetX);
         h = 31 * h + Float.hashCode(offsetY);
         h = 31 * h + Float.hashCode(offsetZ);
+        h = 31 * h + red;
+        h = 31 * h + green;
+        h = 31 * h + blue;
+        h = 31 * h + alpha;
+        h = 31 * h + packedOverlay;
         return h;
     }
 
@@ -126,7 +209,9 @@ public final class RenderOptions {
         return "RenderOptions[forceEmissive=" + forceEmissive
                 + ", isNether=" + isNether
                 + ", vanillaDirectionalShade=" + vanillaDirectionalShade
-                + ", offset=(" + offsetX + "," + offsetY + "," + offsetZ + ")]";
+                + ", offset=(" + offsetX + "," + offsetY + "," + offsetZ + ")"
+                + ", color=(" + red + "," + green + "," + blue + "," + alpha + ")"
+                + ", overlay=" + packedOverlay + "]";
     }
 
     /**
@@ -139,6 +224,11 @@ public final class RenderOptions {
         private float offsetX = 0.0f;
         private float offsetY = 0.0f;
         private float offsetZ = 0.0f;
+        private int red = 255;
+        private int green = 255;
+        private int blue = 255;
+        private int alpha = 255;
+        private int packedOverlay = OverlayTexture.NO_OVERLAY;
 
         private Builder() {
         }
@@ -165,9 +255,23 @@ public final class RenderOptions {
             return this;
         }
 
+        public Builder color(int argb) {
+            this.red = clampColor((argb >> 16) & 0xFF);
+            this.green = clampColor((argb >> 8) & 0xFF);
+            this.blue = clampColor(argb & 0xFF);
+            this.alpha = clampColor((argb >>> 24) & 0xFF);
+            return this;
+        }
+
+        public Builder overlay(int packedOverlay) {
+            this.packedOverlay = packedOverlay;
+            return this;
+        }
+
         public RenderOptions build() {
             return new RenderOptions(
-                    forceEmissive, isNether, vanillaDirectionalShade, offsetX, offsetY, offsetZ);
+                    forceEmissive, isNether, vanillaDirectionalShade, offsetX, offsetY, offsetZ,
+                    red, green, blue, alpha, packedOverlay);
         }
     }
 }

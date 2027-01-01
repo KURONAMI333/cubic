@@ -5,6 +5,7 @@ import com.geckolib.cache.model.BakedGeoModel;
 import com.geckolib.cache.model.GeoBone;
 import com.geckolib.constant.DataTickets;
 import com.geckolib.constant.dataticket.DataTicket;
+import com.geckolib.renderer.GeoBlockRenderer;
 import com.geckolib.renderer.base.BoneSnapshots;
 import com.geckolib.renderer.base.GeoRenderState;
 import com.geckolib.renderer.base.GeoRenderer;
@@ -26,16 +27,20 @@ import com.kuronami.cubic.client.v1.LightSampler;
 import com.kuronami.cubic.client.v1.RenderOptions;
 import com.kuronami.cubic.client.v1.ShaderCompat;
 import com.kuronami.cubic.client.v1.TextureSampler;
+import com.kuronami.cubic.common.v1.CubicModels;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
@@ -65,6 +70,8 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable, O, R extends GeoRender
 
     private final List<GeoPhysicsAttachment> attachments = new ArrayList<>();
     private final GridBaker layerBaker = new GridBaker();
+    private final Map<Long, VoxelFrame> lastPartFrames =
+            GeoCompatSupport.newLruMap(GeoCompatSupport.MAX_INSTANCE_CACHE_ENTRIES);
 
     private PartMask partMask;
     private boolean renderMaskedParts;
@@ -75,8 +82,6 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable, O, R extends GeoRender
     private boolean detectEmissive = false;
     private boolean buildShadow = true;
     private WorldWind windField = WorldWind.DEFAULT;
-    private VoxelFrame lastPartFrame = null;
-    private long lastTickTime = Long.MIN_VALUE;
 
     /**
      * Creates a physics-attachment layer (renders attachments without hiding GeckoLib model bones).
@@ -164,7 +169,7 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable, O, R extends GeoRender
 
     @Override
     public void preRender(RenderPassInfo<R> renderPassInfo, SubmitNodeCollector collector) {
-        if (!renderPassInfo.willRender() && !ShaderCompat.isShadowPass()) {
+        if (!renderPassInfo.willRender()) {
             return;
         }
         R state = renderPassInfo.renderState();
@@ -185,13 +190,10 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable, O, R extends GeoRender
 
     @Override
     public void submitRenderTask(RenderPassInfo<R> renderPassInfo, SubmitNodeCollector collector) {
-        if (collector == null) {
+        if (collector == null || !renderPassInfo.willRender()) {
             return;
         }
         boolean shadowPass = ShaderCompat.isShadowPass();
-        if (!renderPassInfo.willRender() && !shadowPass) {
-            return;
-        }
         if (!renderMaskedParts && attachments.isEmpty()) {
             return;
         }
@@ -214,23 +216,9 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable, O, R extends GeoRender
         Vec3 cameraPos = resolveCameraPos(renderPassInfo);
         Vec3 worldOrigin = resolveWorldOrigin(renderPassInfo);
         BlockPos blockOrigin = BlockPos.containing(worldOrigin.x, worldOrigin.y, worldOrigin.z);
-        double residualX = worldOrigin.x - blockOrigin.getX();
-        double residualY = worldOrigin.y - blockOrigin.getY();
-        double residualZ = worldOrigin.z - blockOrigin.getZ();
-
-        double offX;
-        double offY;
-        double offZ;
-        if (gridLockMode == GridLockMode.WORLD_SNAPPED) {
-            int n = gridSpec.cellsPerBlock();
-            offX = Math.rint(residualX * n) / (double) n;
-            offY = Math.rint(residualY * n) / (double) n;
-            offZ = Math.rint(residualZ * n) / (double) n;
-        } else {
-            offX = residualX;
-            offY = residualY;
-            offZ = residualZ;
-        }
+        double offX = GeoCompatSupport.snapOffset(worldOrigin.x - blockOrigin.getX(), gridSpec, gridLockMode);
+        double offY = GeoCompatSupport.snapOffset(worldOrigin.y - blockOrigin.getY(), gridSpec, gridLockMode);
+        double offZ = GeoCompatSupport.snapOffset(worldOrigin.z - blockOrigin.getZ(), gridSpec, gridLockMode);
 
         ClientLevel level = Minecraft.getInstance().level;
         LightSampler lightSampler = level != null
@@ -248,41 +236,34 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable, O, R extends GeoRender
         double frameWorldOriginY = blockOrigin.getY() + effectiveOpts.offsetY();
         double frameWorldOriginZ = blockOrigin.getZ() + effectiveOpts.offsetZ();
 
+        long instanceId = GeoCompatSupport.resolveLayerInstanceId(renderPassInfo.renderState());
         if (renderMaskedParts) {
+            VoxelFrame prevPartFrame = lastPartFrames.get(instanceId);
             VoxelFrame partFrame = layerBaker.bake(
-                    baseDef, pose, gridSpec, lastPartFrame, buildShadow, partMask);
-            lastPartFrame = partFrame;
-            if (partFrame != null && partFrame.tileCount() > 0) {
-                submitImmutableFrame(
-                        partFrame, blockOrigin, cameraPos, lightSampler, collector, effectiveOpts, shadowPass);
+                    baseDef, pose, gridSpec, prevPartFrame, buildShadow, partMask);
+            if (partFrame != null) {
+                lastPartFrames.put(instanceId, partFrame);
+                if (partFrame.tileCount() > 0) {
+                    GeoCompatSupport.submitFrame(
+                            partFrame, blockOrigin, cameraPos, lightSampler, collector, effectiveOpts, shadowPass);
+                }
             }
         }
 
         if (!attachments.isEmpty()) {
             RigKinematics kinematics = RigKinematics.solve(baseDef, pose, PartMask.ALL);
-            long gameTime = level != null ? level.getGameTime() : 0L;
-            double timeSec = (gameTime + renderPassInfo.renderState().getPartialTick()) * 0.05;
-            double dt = 0.0;
-            if (!shadowPass) {
-                if (lastTickTime == Long.MIN_VALUE) {
-                    dt = 0.05;
-                } else {
-                    long deltaTicks = gameTime - lastTickTime;
-                    if (deltaTicks > 0) {
-                        dt = Math.min(0.25, deltaTicks * 0.05);
-                    }
-                }
-                lastTickTime = gameTime;
-            }
-            WindSample wind = sampleWind(level, worldOrigin, timeSec);
+            double nowTimeSeconds = System.nanoTime() * 1e-9;
+            WindSample wind = GeoCompatSupport.sampleWind(
+                    windField, level, worldOrigin.x, worldOrigin.y, worldOrigin.z, nowTimeSeconds);
             for (GeoPhysicsAttachment attachment : attachments) {
                 VoxelFrame attFrame = attachment.stepAndBake(
+                        instanceId,
                         kinematics,
                         worldOrigin.x, worldOrigin.y, worldOrigin.z,
                         frameWorldOriginX, frameWorldOriginY, frameWorldOriginZ,
-                        wind, timeSec, dt, layerBaker, buildShadow);
+                        wind, nowTimeSeconds, shadowPass, layerBaker, buildShadow);
                 if (attFrame != null && attFrame.tileCount() > 0) {
-                    submitImmutableFrame(
+                    GeoCompatSupport.submitFrame(
                             attFrame, blockOrigin, cameraPos, lightSampler, collector, effectiveOpts, shadowPass);
                 }
             }
@@ -291,13 +272,33 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable, O, R extends GeoRender
 
     /**
      * Resolves the {@link ModelPlacement} for the owning renderer and current render state.
-     * Subclasses can override to supply entity yaw or block facing placement.
+     * Subclasses can override to supply custom entity or block placement.
      */
     protected ModelPlacement resolvePlacement(RenderPassInfo<R> renderPassInfo) {
         R state = renderPassInfo.renderState();
         if (state instanceof EntityRenderState) {
             Float bodyYaw = state.getOrDefaultGeckolibData(DataTickets.ENTITY_BODY_YAW, 0.0f);
-            return ModelPlacement.entityYaw(bodyYaw != null ? bodyYaw.doubleValue() : 0.0);
+            float livingScale = state instanceof LivingEntityRenderState living ? living.scale : 1.0f;
+            float sw = livingScale;
+            float sh = livingScale;
+            if (renderer instanceof CubicGeoEntityRenderer<?, ?> cubicEntity) {
+                sw *= cubicEntity.scaleWidth();
+                sh *= cubicEntity.scaleHeight();
+            }
+            return ModelPlacement.entityYaw(bodyYaw != null ? bodyYaw.doubleValue() : 0.0)
+                    .withScale(sw, sh);
+        }
+        if (state instanceof BlockEntityRenderState) {
+            Direction facing = renderPassInfo.getOrDefaultGeckolibData(
+                    GeoBlockRenderer.DIRECTION_FACING, Direction.NORTH);
+            float sw = 1.0f;
+            float sh = 1.0f;
+            if (renderer instanceof CubicGeoBlockRenderer<?, ?> cubicBlock) {
+                sw = cubicBlock.scaleWidth();
+                sh = cubicBlock.scaleHeight();
+            }
+            return CubicModels.placementFor(facing != null ? facing : Direction.NORTH)
+                    .withScale(sw, sh);
         }
         return ModelPlacement.ENTITY_ORIGIN;
     }
@@ -311,37 +312,11 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable, O, R extends GeoRender
         if (tex == null) {
             return null;
         }
-        return GeoPoseBridge.toVoxelRigDef(model, tex, resolvePlacement(renderPassInfo), detectEmissive);
-    }
-
-    private WindSample sampleWind(ClientLevel level, Vec3 pos, double timeSec) {
-        if (level == null || windField == null) {
-            return WindSample.ZERO;
+        ModelPlacement placement = resolvePlacement(renderPassInfo);
+        if (renderPassInfo.renderState() instanceof EntityRenderState) {
+            return GeoPoseBridge.buildVoxelRigDef(model, tex, placement, detectEmissive);
         }
-        int dimKind = 0;
-        if (level.dimension() == Level.NETHER) {
-            dimKind = 1;
-        } else if (level.dimension() == Level.END) {
-            dimKind = 2;
-        }
-        float rain = level.getRainLevel(1.0f);
-        float thunder = level.getThunderLevel(1.0f);
-        return windField.sample(pos.x, pos.y, pos.z, timeSec, 1.0f, rain, thunder, dimKind);
-    }
-
-    private static void submitImmutableFrame(
-            VoxelFrame frame,
-            BlockPos blockOrigin,
-            Vec3 cameraPos,
-            LightSampler lightSampler,
-            SubmitNodeCollector collector,
-            RenderOptions opts,
-            boolean shadowPass) {
-        if (shadowPass) {
-            CubicRenderer.drawShadow(frame, blockOrigin, cameraPos, collector, opts);
-        } else {
-            CubicRenderer.draw(frame, blockOrigin, cameraPos, lightSampler, collector, opts);
-        }
+        return GeoPoseBridge.toVoxelRigDef(model, tex, placement, detectEmissive);
     }
 
     private static Vec3 resolveCameraPos(RenderPassInfo<?> info) {

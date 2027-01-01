@@ -22,6 +22,7 @@ import java.util.Objects;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -57,6 +58,10 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
     private BakedGeoModel currentModel;
     private boolean posePrepared;
     private VoxelRigDef currentFullRig;
+    private boolean mainPassAllowed;
+    private RenderType currentRenderType;
+    private int currentRenderColour = 0xFFFFFFFF;
+    private int currentRenderPackedOverlay = OverlayTexture.NO_OVERLAY;
 
     public CubicGeoBlockRenderer(net.minecraft.world.level.block.entity.BlockEntityType<? extends T> type) {
         super(type);
@@ -131,10 +136,18 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
             int packedOverlay,
             int colour) {
         super.preRender(poseStack, animatable, model, bufferSource, buffer, isReRender, partialTick, packedLight, packedOverlay, colour);
+        if (isReRender) {
+            // GeoRenderLayer.reRender() re-enters preRender while the main pass is still in flight.
+            // Keep the main pass model/pose/full-grid state intact so renderFinal still has its rig.
+            return;
+        }
         currentModel = model;
         posePrepared = false;
         currentFullRig = null;
-        if (fullGridSpec != null && !isReRender) {
+        currentRenderType = null;
+        currentRenderColour = colour;
+        currentRenderPackedOverlay = packedOverlay;
+        if (fullGridSpec != null) {
             ResourceLocation geoId = getGeoModel().getModelResource(animatable, this);
             ResourceLocation texId = getTextureLocation(animatable);
             if (geoId != null && texId != null) {
@@ -142,6 +155,40 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
                         geoId, texId, resolvePlacement(animatable), UvCompatibilityMode.GECKOLIB_4, detectEmissive);
             }
         }
+    }
+
+    @Override
+    public boolean firePreRenderEvent(
+            PoseStack poseStack,
+            BakedGeoModel model,
+            MultiBufferSource bufferSource,
+            float partialTick,
+            int packedLight) {
+        mainPassAllowed = super.firePreRenderEvent(poseStack, model, bufferSource, partialTick, packedLight);
+        return mainPassAllowed;
+    }
+
+    @Override
+    public void actuallyRender(
+            PoseStack poseStack,
+            T animatable,
+            BakedGeoModel model,
+            RenderType renderType,
+            MultiBufferSource bufferSource,
+            VertexConsumer buffer,
+            boolean isReRender,
+            float partialTick,
+            int packedLight,
+            int packedOverlay,
+            int colour) {
+        if (!isReRender) {
+            currentRenderType = renderType;
+            currentRenderColour = colour;
+            currentRenderPackedOverlay = packedOverlay;
+        }
+        super.actuallyRender(
+                poseStack, animatable, model, renderType, bufferSource, buffer,
+                isReRender, partialTick, packedLight, packedOverlay, colour);
     }
 
     @Override
@@ -175,11 +222,16 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
         buffer = checkAndRefreshBuffer(isReRender, buffer, bufferSource, renderType);
         boolean skippedByFullGridLock = currentFullRig != null && isMaskedInRig(currentFullRig, bone.getName());
         CubicGeoRenderLayer.FrameSupplier supplier = cubicFrames.get(bone.getName());
-        if (supplier != null) {
+        if (skippedByFullGridLock || bone.isHidden()) {
+            // Full-grid lock/mask and GeckoLib bone visibility take precedence over per-bone frames.
+        } else if (supplier != null) {
             VoxelFrame frame = supplier.supply(currentPose, partialTick);
-            CubicGeoRenderLayer.drawFrame(frame, poseStack, packedLight, bufferSource, renderOptions);
+            RenderOptions boneOptions = renderOptions
+                    .withColor(colour)
+                    .withOverlay(packedOverlay);
+            CubicGeoRenderLayer.drawFrame(frame, poseStack, packedLight, bufferSource, boneOptions);
             buffer = checkAndRefreshBuffer(isReRender, buffer, bufferSource, renderType);
-        } else if (!skippedByFullGridLock) {
+        } else {
             renderCubesOfBone(poseStack, bone, buffer, packedLight, packedOverlay, colour);
         }
         if (!isReRender) {
@@ -201,7 +253,13 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
             int packedOverlay,
             int colour) {
         super.renderFinal(poseStack, animatable, model, bufferSource, buffer, partialTick, packedLight, packedOverlay, colour);
-        if (currentFullRig == null || fullGridSpec == null) {
+        boolean allowed = mainPassAllowed;
+        mainPassAllowed = false;
+        if (!allowed || currentFullRig == null || fullGridSpec == null) {
+            return;
+        }
+        boolean shadowPass = ShaderCompat.isShadowPass();
+        if (currentRenderType == null && !shadowPass) {
             return;
         }
         if (!posePrepared) {
@@ -214,14 +272,17 @@ public class CubicGeoBlockRenderer<T extends BlockEntity & GeoAnimatable> extend
         }
         BlockPos origin = animatable.getBlockPos();
         Vec3 cameraPos = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
-        if (ShaderCompat.isShadowPass()) {
-            CubicRenderer.drawShadow(lastFullFrame, origin, cameraPos, bufferSource, renderOptions);
+        RenderOptions drawOptions = renderOptions
+                .withColor(currentRenderColour)
+                .withOverlay(currentRenderPackedOverlay);
+        if (shadowPass) {
+            CubicRenderer.drawShadow(lastFullFrame, origin, cameraPos, bufferSource, drawOptions);
         } else {
             Level level = animatable.getLevel();
             LightSampler lights = level != null
                     ? LightSampler.fromLevel(level)
                     : LightSampler.constant(packedLight);
-            CubicRenderer.draw(lastFullFrame, origin, cameraPos, lights, bufferSource, renderOptions);
+            CubicRenderer.draw(lastFullFrame, origin, cameraPos, lights, bufferSource, drawOptions);
         }
     }
 

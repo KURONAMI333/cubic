@@ -73,14 +73,37 @@ public final class CubicClientModels {
         if (cached != null) {
             return cached;
         }
+        VoxelRigDef rig = buildRig(geoId, textureId, placement, uvMode, detectEmissive);
+        if (rig == null) {
+            return null;
+        }
+        CACHE.put(key, rig);
+        return rig;
+    }
+
+    /**
+     * Builds a {@link VoxelRigDef} without registering it in the shared LRU cache. Intended for
+     * placements that change every frame (entity yaw, interpolated grid-snap offsets), which would
+     * otherwise thrash the cached entries. Texture sampling and geometry parsing still reuse the
+     * underlying {@link TextureSampler} and {@link CubicModels} caches.
+     */
+    public static VoxelRigDef buildRig(
+            ResourceLocation geoId,
+            ResourceLocation textureId,
+            ModelPlacement placement,
+            UvCompatibilityMode uvMode,
+            boolean detectEmissive) {
+        Objects.requireNonNull(geoId, "geoId");
+        Objects.requireNonNull(textureId, "textureId");
+        Objects.requireNonNull(placement, "placement");
+        Objects.requireNonNull(uvMode, "uvMode");
+
         VoxelTexture tex = TextureSampler.read(textureId);
         if (tex == null) {
             return null;
         }
         BlockbenchGeometry geo = CubicModels.loadGeometry(geoId);
-        VoxelRigDef rig = geo.toVoxelRigDef(tex, placement, uvMode, detectEmissive);
-        CACHE.put(key, rig);
-        return rig;
+        return geo.toVoxelRigDef(tex, placement, uvMode, detectEmissive);
     }
 
     public static void clearCache() {

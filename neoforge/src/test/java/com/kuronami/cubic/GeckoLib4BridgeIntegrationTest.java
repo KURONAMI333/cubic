@@ -1,12 +1,16 @@
 package com.kuronami.cubic;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.kuronami.cubic.api.collision.PartRaycastHit;
 import com.kuronami.cubic.api.collision.PartTaggedCollider;
+import com.kuronami.cubic.api.motion.ClothConfig;
+import com.kuronami.cubic.api.motion.PendulumConfig;
 import com.kuronami.cubic.api.motion.RopeConfig;
 import com.kuronami.cubic.api.rig.CollisionSource;
 import com.kuronami.cubic.api.rig.GridBaker;
@@ -15,12 +19,20 @@ import com.kuronami.cubic.api.rig.RigKinematics;
 import com.kuronami.cubic.api.rig.RigPose;
 import com.kuronami.cubic.api.rig.VoxelRigDef;
 import com.kuronami.cubic.api.voxel.GridSpec;
+import com.kuronami.cubic.api.voxel.VoxelBounds;
+import com.kuronami.cubic.api.voxel.VoxelFrame;
+import com.kuronami.cubic.api.voxel.VoxelTile;
+import com.kuronami.cubic.client.v1.CubicRenderer;
+import com.kuronami.cubic.client.v1.LightSampler;
+import com.kuronami.cubic.client.v1.RenderOptions;
 import com.kuronami.cubic.common.v1.CubicGeckoLib;
 import com.kuronami.cubic.compat.geckolib.v1.CubicGeoRenderLayer;
 import com.kuronami.cubic.compat.geckolib.v1.CubicMolangBridge;
 import com.kuronami.cubic.compat.geckolib.v1.GeoPhysicsAttachment;
 import com.kuronami.cubic.compat.geckolib.v1.GeoPoseBridge;
 import com.mojang.blaze3d.vertex.PoseStack;
+import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -30,6 +42,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.Test;
 import software.bernie.geckolib.animatable.GeoAnimatable;
 import software.bernie.geckolib.animatable.instance.AnimatableInstanceCache;
@@ -225,10 +238,101 @@ final class GeckoLib4BridgeIntegrationTest {
         // Simulate GeckoLib mutating bone poses during actuallyRender (after preRender, before render/renderForBone).
         arm.setPosX(-32.0f);
         layer.render(poseStack, animatable, model, null, renderType -> null, null, 0.5f, 0, 0);
+        long instanceId = layer.currentInstanceId();
         assertNotNull(suppliedPose.get());
         assertEquals(2.0, suppliedPose.get().tx("arm"), 1e-9);
-        assertTrue(attachment.capsule().isPresent());
+        assertTrue(attachment.capsule(instanceId).isPresent());
         assertEquals(1, layer.attachments().size());
-        assertFalse(attachment.positions().length == 0);
+        assertFalse(attachment.positions(instanceId).length == 0);
+        VoxelFrame baked = attachment.currentFrame(instanceId);
+        assertNotNull(baked);
+        assertTrue(baked.tileCount() > 0);
+    }
+
+    @Test
+    void physicsAttachmentsBakeRenderableFramesForAllKinds() {
+        GeoPhysicsAttachment rope = GeoPhysicsAttachment.rope(
+                rig(), "arm", RopeConfig.DEFAULT, 0.5, 0.05).withColor(0xCC8844);
+        VoxelFrame ropeFrame = rope.stepAndBake(1L, RigPose.IDENTITY, 0.0f, 0.0f, 0.0f, 1.0, false, null);
+        assertNotNull(ropeFrame);
+        assertTrue(ropeFrame.tileCount() > 0);
+
+        GeoPhysicsAttachment cloth = GeoPhysicsAttachment.cloth(
+                rig(), "arm", ClothConfig.DEFAULT, 0.05).withColor(0x4488CC);
+        VoxelFrame clothFrame = cloth.stepAndBake(1L, RigPose.IDENTITY, 0.0f, 0.0f, 0.0f, 1.0, false, null);
+        assertNotNull(clothFrame);
+        assertTrue(clothFrame.tileCount() > 0);
+
+        GeoPhysicsAttachment pendulum = GeoPhysicsAttachment.pendulum(
+                rig(), "arm", PendulumConfig.DEFAULT, 0.05).withColor(0x88CC44);
+        VoxelFrame pendulumFrame =
+                pendulum.stepAndBake(1L, RigPose.IDENTITY, 0.0f, 0.0f, 0.0f, 1.0, false, null);
+        assertNotNull(pendulumFrame);
+        assertTrue(pendulumFrame.tileCount() > 0);
+    }
+
+    @Test
+    void physicsAttachmentsKeepPerInstanceStateAndDoNotAdvanceOnShadowPass() {
+        GeoPhysicsAttachment attachment = GeoPhysicsAttachment.rope(
+                rig(), "arm", RopeConfig.DEFAULT, 0.5, 0.05);
+        RigPose poseA = RigPose.IDENTITY;
+        RigPose poseB = RigPose.builder().translate("arm", 2.0, 0.0, 0.0).build();
+
+        VoxelFrame first = attachment.stepAndBake(11L, poseA, 0.2f, 0.0f, 0.0f, 1.0, false, null);
+        VoxelFrame second = attachment.stepAndBake(22L, poseB, 0.2f, 0.0f, 0.0f, 1.0, false, null);
+        assertTrue(first.tileCount() > 0);
+        assertTrue(second.tileCount() > 0);
+        double[] firstBefore = attachment.positions(11L);
+        double[] secondBefore = attachment.positions(22L);
+        assertNotEquals(firstBefore.length, 0);
+        assertNotEquals(secondBefore.length, 0);
+        assertFalse(Arrays.equals(firstBefore, secondBefore));
+
+        // Shadow passes reuse the last frame and never consume simulation time.
+        attachment.stepAndBake(11L, poseA, 0.2f, 0.0f, 0.0f, 50.0, true, null);
+        assertArrayEquals(firstBefore, attachment.positions(11L), 1e-12);
+
+        // Same timestamp does not step either.
+        attachment.stepAndBake(22L, poseB, 0.2f, 0.0f, 0.0f, 1.0, false, null);
+        assertArrayEquals(secondBefore, attachment.positions(22L), 1e-12);
+
+        // Advancing one instance leaves the other instance's physics coordinates untouched.
+        attachment.stepAndBake(11L, poseA, 0.5f, 0.0f, 0.0f, 1.05, false, null);
+        assertArrayEquals(secondBefore, attachment.positions(22L), 1e-12);
+        assertFalse(Arrays.equals(firstBefore, attachment.positions(11L)));
+
+        // A large wall-clock gap is clamped instead of exploding the simulation.
+        attachment.stepAndBake(11L, poseA, 0.5f, 0.0f, 0.0f, 100.0, false, null);
+        double[] afterGap = attachment.positions(11L);
+        for (double value : afterGap) {
+            assertTrue(Double.isFinite(value));
+        }
+    }
+
+    @Test
+    void sampleTileLightsUsesSingleCombinedFloorForFractionalOffsets() throws Exception {
+        VoxelTile tile = new VoxelTile(
+                0, 0, 0, 1, new float[12], new int[] { 0xCC8844 }, new byte[] { 0 },
+                0.6f, 0.6f, 0.6f);
+        VoxelFrame frame = new VoxelFrame(
+                GridSpec.SUB_16, 1L, new VoxelTile[] { tile }, null, VoxelBounds.EMPTY, 1);
+        int[] sampled = new int[3];
+        LightSampler recorder = (x, y, z) -> {
+            sampled[0] = x;
+            sampled[1] = y;
+            sampled[2] = z;
+            return 0;
+        };
+        Method sampleTileLights = CubicRenderer.class.getDeclaredMethod(
+                "sampleTileLights",
+                VoxelFrame.class, BlockPos.class, LightSampler.class, int.class, RenderOptions.class);
+        sampleTileLights.setAccessible(true);
+        int[] lights = (int[]) sampleTileLights.invoke(
+                null, frame, BlockPos.ZERO, recorder, 1,
+                RenderOptions.DEFAULT.withOffset(0.5f, 0.5f, 0.5f));
+        assertEquals(1, lights.length);
+        assertEquals(1, sampled[0]);
+        assertEquals(1, sampled[1]);
+        assertEquals(1, sampled[2]);
     }
 }
