@@ -1,1 +1,1 @@
-Grid-locked voxel animation, Blockbench/GeckoLib auto-collision, and physics library for Minecraft.
+Animate rigs, cloth, ropes, and pendulums on Minecraft's orthogonal voxel grid.
