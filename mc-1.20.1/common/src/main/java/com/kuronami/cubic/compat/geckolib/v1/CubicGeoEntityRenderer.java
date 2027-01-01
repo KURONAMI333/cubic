@@ -211,7 +211,8 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable> extends Ge
         super.actuallyRender(poseStack, animatable, model, renderType, bufferSource, buffer, isReRender, partialTick, packedLight, packedOverlay, red, green, blue, alpha);
         if (!isReRender) {
             Minecraft minecraft = Minecraft.getInstance();
-            boolean invisible = animatable.isInvisibleTo(minecraft.player)
+            boolean invisible = animatable.isInvisible()
+                    && (minecraft.player == null || animatable.isInvisibleTo(minecraft.player))
                     && !minecraft.shouldEntityAppearGlowing(animatable);
             mainPassVisible = renderType != null && !invisible;
         }

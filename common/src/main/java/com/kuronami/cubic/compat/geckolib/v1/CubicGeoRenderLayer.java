@@ -176,7 +176,7 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
             return false;
         }
         net.minecraft.client.player.LocalPlayer player = Minecraft.getInstance().player;
-        return player == null || !entity.isInvisibleTo(player);
+        return player == null || entity.isInvisibleTo(player);
     }
 
     private boolean isPoseHidden(String boneName) {

@@ -369,6 +369,7 @@ public final class GeoPhysicsAttachment {
                 anchorLocalX, anchorLocalY, anchorLocalZ,
                 rigOriginX, rigOriginY, rigOriginZ);
         if (anchorOpt.isEmpty()) {
+            state.lastFrame = VoxelFrame.EMPTY;
             return VoxelFrame.EMPTY;
         }
         Vec3 anchor = anchorOpt.get();

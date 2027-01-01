@@ -171,9 +171,20 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
             int packedOverlay) {
         prepareFrame();
         super.render(poseStack, animatable, model, renderType, bufferSource, buffer, partialTick, packedLight, packedOverlay);
+        if (renderType == null || isHiddenAnimatable(animatable)) {
+            return;
+        }
         for (VoxelFrame frame : attachmentFrames) {
             drawFrame(frame, poseStack, packedLight, bufferSource, renderOptions);
         }
+    }
+
+    private boolean isHiddenAnimatable(T animatable) {
+        if (!(animatable instanceof net.minecraft.world.entity.Entity entity) || !entity.isInvisible()) {
+            return false;
+        }
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        return mc.player == null || entity.isInvisibleTo(mc.player);
     }
 
     @Override
@@ -192,6 +203,9 @@ public class CubicGeoRenderLayer<T extends GeoAnimatable> extends GeoRenderLayer
         }
         super.renderForBone(poseStack, animatable, bone, renderType, bufferSource, buffer, partialTick, packedLight, packedOverlay);
         prepareFrame();
+        if (renderType == null || isHiddenAnimatable(animatable)) {
+            return;
+        }
         VoxelFrame frame = renderedFrames.get(bone.getName());
         if (frame == null) {
             return;

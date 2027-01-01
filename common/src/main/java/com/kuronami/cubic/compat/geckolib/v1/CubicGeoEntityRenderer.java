@@ -326,7 +326,7 @@ public class CubicGeoEntityRenderer<T extends Entity & GeoAnimatable> extends Ge
             return false;
         }
         LocalPlayer player = Minecraft.getInstance().player;
-        return player == null || !entity.isInvisibleTo(player);
+        return player == null || entity.isInvisibleTo(player);
     }
 
     private RenderOptions resolveBoneRenderOptions(
