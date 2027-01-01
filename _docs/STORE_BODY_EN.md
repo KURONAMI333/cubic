@@ -13,13 +13,13 @@ Cubic Lib is a library for mod developers. On its own it adds no blocks, items, 
 - **Grid-locked rendering and shadows**: Draw baked voxel frames aligned to world block coordinates with per-tile world lighting, vanilla directional face shading when shaders are off, and shadow-pass silhouettes under Iris and Oculus.
 - **Distance LOD control**: Scale update frequency across distance tiers with a shared per-frame budget.
 
+<p><img src="https://media.forgecdn.net/attachments/description/1915425/description_6a73fe11-1d51-46e3-bfa4-ed7fa80d3cba.gif" alt="In-game example of 1/16 grid-locked cloth, hanging pendulums, and shader shadows rendered with Cubic" width="776"></p>
+
 ## Getting started
 
 The geometry and physics engine (`com.kuronami.cubic.api.*`) is pure Java 17 with no Minecraft dependencies, separate from the rendering bridge (`com.kuronami.cubic.client.v1.*`).
 
 See the [README](https://github.com/KURONAMI333/cubic#readme) for Gradle coordinates, quickstart code, and API boundaries.
-
-Example mod built with Cubic: [Voxel Sway](https://www.curseforge.com/minecraft/mc-mods/voxel-sway).
 
 ## Limits and notes
 
