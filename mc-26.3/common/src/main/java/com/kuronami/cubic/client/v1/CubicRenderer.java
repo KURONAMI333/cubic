@@ -55,7 +55,7 @@ public final class CubicRenderer {
         LightSampler sampler = lightSampler != null ? lightSampler : LightSampler.constant(LightCoordsUtil.FULL_BRIGHT);
 
         int tileCount = frame.tileCount();
-        final int[] tileLights = sampleTileLights(frame, origin, sampler, tileCount);
+        final int[] tileLights = sampleTileLights(frame, origin, opts, sampler, tileCount);
 
         PoseStack poseStack = new PoseStack();
         poseStack.translate(
@@ -217,11 +217,16 @@ public final class CubicRenderer {
         emitShadowTiles(frame, useShadow, tileCount, pose, vc, opts.offsetX(), opts.offsetY(), opts.offsetZ());
     }
 
-    private static int[] sampleTileLights(VoxelFrame frame, BlockPos origin, LightSampler sampler, int tileCount) {
+    private static int[] sampleTileLights(
+            VoxelFrame frame,
+            BlockPos origin,
+            RenderOptions opts,
+            LightSampler sampler,
+            int tileCount) {
         int[] tileLights = new int[tileCount];
-        int ox = origin.getX();
-        int oy = origin.getY();
-        int oz = origin.getZ();
+        double ox = (double) origin.getX() + (double) opts.offsetX();
+        double oy = (double) origin.getY() + (double) opts.offsetY();
+        double oz = (double) origin.getZ() + (double) opts.offsetZ();
         for (int i = 0; i < tileCount; i++) {
             VoxelTile tile = frame.tile(i);
             if (tile.isEmpty()) {

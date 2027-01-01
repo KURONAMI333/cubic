@@ -2,6 +2,8 @@ package com.kuronami.cubic.common.v1;
 
 import com.kuronami.cubic.api.collision.BlockSliceCollider;
 import com.kuronami.cubic.api.collision.Box3d;
+import com.kuronami.cubic.api.collision.PartRaycastHit;
+import com.kuronami.cubic.api.collision.PartTaggedCollider;
 import com.kuronami.cubic.api.collision.VoxelCollider;
 import com.kuronami.cubic.api.collision.VoxelRaycastHit;
 import com.kuronami.cubic.api.voxel.GridSpec;
@@ -164,6 +166,48 @@ public final class CubicCollision {
      */
     public static Optional<VoxelRaycastHit> raycast(
             VoxelCollider collider,
+            double originX,
+            double originY,
+            double originZ,
+            Vec3 start,
+            Vec3 end) {
+        Objects.requireNonNull(collider, "collider");
+        Objects.requireNonNull(start, "start");
+        Objects.requireNonNull(end, "end");
+        if (collider.isEmpty()) {
+            return Optional.empty();
+        }
+        double dx = end.x - start.x;
+        double dy = end.y - start.y;
+        double dz = end.z - start.z;
+        double lenSq = dx * dx + dy * dy + dz * dz;
+        if (!(lenSq > 1e-24)) {
+            return collider.raycast(
+                    start.x - originX, start.y - originY, start.z - originZ,
+                    1.0, 0.0, 0.0, 0.0);
+        }
+        double maxDist = StrictMath.sqrt(lenSq);
+        return collider.raycast(
+                start.x - originX, start.y - originY, start.z - originZ,
+                dx, dy, dz, maxDist);
+    }
+
+    /**
+     * Performs a deterministic 3D-DDA voxel raycast against a part-tagged collider anchored at
+     * block {@code origin}, returning the hit together with the owning part and local hit point.
+     */
+    public static Optional<PartRaycastHit> raycastParts(
+            PartTaggedCollider collider, Vec3 origin, Vec3 start, Vec3 end) {
+        Objects.requireNonNull(origin, "origin");
+        return raycastParts(collider, origin.x, origin.y, origin.z, start, end);
+    }
+
+    /**
+     * Performs a deterministic 3D-DDA voxel raycast against a part-tagged collider anchored at
+     * continuous world offset {@code (originX, originY, originZ)}.
+     */
+    public static Optional<PartRaycastHit> raycastParts(
+            PartTaggedCollider collider,
             double originX,
             double originY,
             double originZ,

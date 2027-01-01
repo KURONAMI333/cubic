@@ -32,12 +32,17 @@ tasks.named('jar', Jar) {
     archiveFileName.set("${mod_id}-${mod_version}+neoforge-${minecraft_version}.jar")
 }
 
+dependencies {
+    compileOnly 'maven.modrinth:geckolib:2s1O42FX'
+}
+
 tasks.named('javadoc', Javadoc) {
     source = files(
         fileTree(rootProject.file('../core/src/main/java')) { include 'com/kuronami/cubic/api/**' },
         fileTree(rootProject.file('common/src/main/java')) {
             include 'com/kuronami/cubic/common/v1/**'
             include 'com/kuronami/cubic/client/v1/**'
+            include 'com/kuronami/cubic/compat/geckolib/v1/**'
         }
     )
     options.encoding = 'UTF-8'

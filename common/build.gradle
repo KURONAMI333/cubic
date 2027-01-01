@@ -13,6 +13,7 @@ neoForge {
 
 dependencies {
     compileOnly project(':core')
+    compileOnly "software.bernie.geckolib:geckolib-common-1.21.1:4.8.4"
 }
 
 configurations {

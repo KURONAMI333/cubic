@@ -52,7 +52,7 @@ public final class CubicRenderer {
         LightSampler sampler = lightSampler != null ? lightSampler : LightSampler.constant(LightTexture.FULL_BRIGHT);
 
         int tileCount = frame.tileCount();
-        int[] tileLights = sampleTileLights(frame, origin, sampler, tileCount);
+        int[] tileLights = sampleTileLights(frame, origin, sampler, tileCount, opts);
 
         PoseStack poseStack = new PoseStack();
         poseStack.translate(
@@ -204,20 +204,25 @@ public final class CubicRenderer {
         emitShadowTiles(frame, useShadow, tileCount, pose, vc, opts.offsetX(), opts.offsetY(), opts.offsetZ());
     }
 
-    private static int[] sampleTileLights(VoxelFrame frame, BlockPos origin, LightSampler sampler, int tileCount) {
+    private static int[] sampleTileLights(
+            VoxelFrame frame, BlockPos origin, LightSampler sampler, int tileCount, RenderOptions options) {
         int[] tileLights = new int[tileCount];
         int ox = origin.getX();
         int oy = origin.getY();
         int oz = origin.getZ();
+        RenderOptions opts = options != null ? options : RenderOptions.DEFAULT;
+        int blockOffsetX = (int) Math.floor(opts.offsetX());
+        int blockOffsetY = (int) Math.floor(opts.offsetY());
+        int blockOffsetZ = (int) Math.floor(opts.offsetZ());
         for (int i = 0; i < tileCount; i++) {
             VoxelTile tile = frame.tile(i);
             if (tile.isEmpty()) {
                 tileLights[i] = LightTexture.FULL_BRIGHT;
                 continue;
             }
-            int bx = (int) Math.floor(ox + (double) tile.centerBlockOffsetX());
-            int by = (int) Math.floor(oy + (double) tile.centerBlockOffsetY());
-            int bz = (int) Math.floor(oz + (double) tile.centerBlockOffsetZ());
+            int bx = (int) Math.floor(ox + blockOffsetX + (double) tile.centerBlockOffsetX());
+            int by = (int) Math.floor(oy + blockOffsetY + (double) tile.centerBlockOffsetY());
+            int bz = (int) Math.floor(oz + blockOffsetZ + (double) tile.centerBlockOffsetZ());
             tileLights[i] = sampler.sampleLight(bx, by, bz);
         }
         return tileLights;

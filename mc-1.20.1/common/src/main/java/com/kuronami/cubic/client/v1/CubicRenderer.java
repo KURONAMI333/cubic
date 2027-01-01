@@ -61,7 +61,7 @@ public final class CubicRenderer {
         LightSampler sampler = lightSampler != null ? lightSampler : LightSampler.constant(LightTexture.FULL_BRIGHT);
 
         int tileCount = frame.tileCount();
-        int[] tileLights = sampleTileLights(frame, origin, sampler, tileCount);
+        int[] tileLights = sampleTileLights(frame, origin, sampler, tileCount, opts);
 
         worldCameraPose.pushPose();
         try {
@@ -225,7 +225,8 @@ public final class CubicRenderer {
         emitShadowTiles(frame, useShadow, tileCount, pose, vc, opts.offsetX(), opts.offsetY(), opts.offsetZ());
     }
 
-    private static int[] sampleTileLights(VoxelFrame frame, BlockPos origin, LightSampler sampler, int tileCount) {
+    private static int[] sampleTileLights(
+            VoxelFrame frame, BlockPos origin, LightSampler sampler, int tileCount, RenderOptions opts) {
         int[] tileLights = new int[tileCount];
         int ox = origin.getX();
         int oy = origin.getY();
@@ -236,9 +237,9 @@ public final class CubicRenderer {
                 tileLights[i] = LightTexture.FULL_BRIGHT;
                 continue;
             }
-            int bx = (int) Math.floor(ox + (double) tile.centerBlockOffsetX());
-            int by = (int) Math.floor(oy + (double) tile.centerBlockOffsetY());
-            int bz = (int) Math.floor(oz + (double) tile.centerBlockOffsetZ());
+            int bx = (int) Math.floor(ox + (double) tile.centerBlockOffsetX() + opts.offsetX());
+            int by = (int) Math.floor(oy + (double) tile.centerBlockOffsetY() + opts.offsetY());
+            int bz = (int) Math.floor(oz + (double) tile.centerBlockOffsetZ() + opts.offsetZ());
             tileLights[i] = sampler.sampleLight(bx, by, bz);
         }
         return tileLights;

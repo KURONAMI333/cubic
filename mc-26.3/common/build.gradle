@@ -9,6 +9,7 @@ neoForge {
 
 dependencies {
     compileOnly project(':core')
+    compileOnly 'maven.modrinth:geckolib:2s1O42FX'
 }
 
 configurations {
