@@ -8,8 +8,10 @@ Cubic Lib is a library for mod developers. On its own it adds no blocks, items, 
 
 ## What you can build
 
-- **Articulated voxel rigs**: Define hierarchical multi-part models (such as windmills, gears, or moving mechanisms) and pose them with rotations and translations. Moving parts re-rasterize onto the orthogonal voxel grid at your chosen resolution.
-- **Cloth, ropes, and pendulums**: Built-in physics solvers for cloth grids, hanging cords, and two-axis pendulums, paired with a shared 3D wind field that reacts to weather and dimension.
+- **Articulated voxel rigs & bone kinematics**: Define hierarchical multi-part models (or load Bedrock `.geo.json` / `.animation.json` directly) and pose them with rotations, scales, multi-layer crossfades, and per-part visibility. Moving parts re-rasterize onto the orthogonal voxel grid at your chosen resolution.
+- **Exact voxel collision & bone-attributed hitboxes**: Generate deterministic server-synced `VoxelShape` collision, swept animated clip tables, smooth axis-aligned translating colliders, and per-bone 3D-DDA raycasts with bone-local hit coordinates.
+- **Cloth, ropes, and pendulums**: Built-in physics solvers for cloth grids, hanging cords, and two-axis pendulums, paired with a shared 3D wind field and automatic bone capsule colliders.
+- **Optional GeckoLib 4 & 5 integration**: Zero-required-dependency bridge (`com.kuronami.cubic.compat.geckolib.v1.*`) adding per-instance physics attachments, selective or full world-grid-locked drop-in renderers, and Molang variable bridging when GeckoLib is installed.
 - **Grid-locked rendering and shadows**: Draw baked voxel frames aligned to world block coordinates with per-tile world lighting, vanilla directional face shading when shaders are off, and shadow-pass silhouettes under Iris and Oculus.
 - **Distance LOD control**: Scale update frequency across distance tiers with a shared per-frame budget.
 

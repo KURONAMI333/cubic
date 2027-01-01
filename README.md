@@ -194,19 +194,19 @@ repositories {
 }
 
 dependencies {
-    // Pick the artifact matching your Minecraft version and mod loader (Cubic Lib 1.2.0):
+    // Pick the artifact matching your Minecraft version and mod loader (Cubic Lib 1.3.0):
     // MC 1.21.1 NeoForge:
-    implementation "curse.maven:cubic-lib-1915425:10776319"
+    implementation "curse.maven:cubic-lib-1915425:10814078"
     // MC 1.21.1 Fabric:
-    // modImplementation "curse.maven:cubic-lib-1915425:10776320"
+    // modImplementation "curse.maven:cubic-lib-1915425:10814080"
     // MC 1.20.1 Forge (FG / Architectury / Loom):
-    // implementation fg.deobf("curse.maven:cubic-lib-1915425:10776322")
+    // implementation fg.deobf("curse.maven:cubic-lib-1915425:10814082")
     // MC 1.20.1 Fabric:
-    // modImplementation "curse.maven:cubic-lib-1915425:10776323"
+    // modImplementation "curse.maven:cubic-lib-1915425:10814083"
     // MC 26.3 NeoForge:
-    // implementation "curse.maven:cubic-lib-1915425:10776325"
+    // implementation "curse.maven:cubic-lib-1915425:10814085"
     // MC 26.3 Fabric:
-    // modImplementation "curse.maven:cubic-lib-1915425:10776326"
+    // modImplementation "curse.maven:cubic-lib-1915425:10814087"
 }
 ```
 
