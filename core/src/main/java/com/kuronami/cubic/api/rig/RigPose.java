@@ -2,8 +2,10 @@ package com.kuronami.cubic.api.rig;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Immutable hierarchical pose specifying per-part rotation (unit quaternion and/or additive
@@ -11,7 +13,8 @@ import java.util.Objects;
  * negative finite scales).
  */
 public final class RigPose {
-    public static final RigPose IDENTITY = new RigPose(Collections.emptyMap(), false);
+    public static final RigPose IDENTITY =
+            new RigPose(Collections.emptyMap(), false, Collections.emptySet(), Collections.emptySet());
     private static final double MAX_TRANSLATION = 1_000_000.0;
     private static final double MAX_SCALE = 1_000_000.0;
 
@@ -62,10 +65,18 @@ public final class RigPose {
 
     private final Map<String, PartTransform> transforms;
     private final boolean hasNonUnitScale;
+    private final Set<String> hiddenSelf;
+    private final Set<String> hiddenSubtree;
 
-    private RigPose(Map<String, PartTransform> transforms, boolean hasNonUnitScale) {
+    private RigPose(
+            Map<String, PartTransform> transforms,
+            boolean hasNonUnitScale,
+            Set<String> hiddenSelf,
+            Set<String> hiddenSubtree) {
         this.transforms = transforms;
         this.hasNonUnitScale = hasNonUnitScale;
+        this.hiddenSelf = hiddenSelf;
+        this.hiddenSubtree = hiddenSubtree;
     }
 
     public static Builder builder() {
@@ -74,6 +85,40 @@ public final class RigPose {
 
     public boolean hasTransform(String part) {
         return part != null && transforms.containsKey(part);
+    }
+
+    /**
+     * Returns {@code true} if {@code part}'s own boxes are hidden while its children keep their
+     * transforms.
+     */
+    public boolean isSelfHidden(String part) {
+        return part != null && hiddenSelf.contains(part);
+    }
+
+    /**
+     * Returns {@code true} if {@code part} and its entire subtree are hidden.
+     */
+    public boolean isSubtreeHidden(String part) {
+        return part != null && hiddenSubtree.contains(part);
+    }
+
+    public boolean hasHiddenParts() {
+        return !hiddenSelf.isEmpty() || !hiddenSubtree.isEmpty();
+    }
+
+    /**
+     * Returns the names of all parts carrying a transform (rotation, translation, or scale) entry.
+     */
+    public Set<String> partNames() {
+        return transforms.keySet();
+    }
+
+    public Set<String> hiddenSelfParts() {
+        return hiddenSelf;
+    }
+
+    public Set<String> hiddenSubtreeParts() {
+        return hiddenSubtree;
     }
 
     public double qx(String part) {
@@ -204,8 +249,22 @@ public final class RigPose {
         }
 
         private final Map<String, MutableTransform> entries = new HashMap<>();
+        private final Set<String> hiddenSelf = new HashSet<>();
+        private final Set<String> hiddenSubtree = new HashSet<>();
 
         private Builder() {
+        }
+
+        public Builder hideSelf(String part) {
+            Objects.requireNonNull(part, "part");
+            hiddenSelf.add(part);
+            return this;
+        }
+
+        public Builder hideSubtree(String part) {
+            Objects.requireNonNull(part, "part");
+            hiddenSubtree.add(part);
+            return this;
         }
 
         public Builder rotateX(String part, double rad) {
@@ -326,7 +385,7 @@ public final class RigPose {
         }
 
         public RigPose build() {
-            if (entries.isEmpty()) {
+            if (entries.isEmpty() && hiddenSelf.isEmpty() && hiddenSubtree.isEmpty()) {
                 return IDENTITY;
             }
             Map<String, PartTransform> frozen = new HashMap<>(entries.size() * 2);
@@ -344,7 +403,11 @@ public final class RigPose {
                                 m.erx, m.ery, m.erz,
                                 m.sx, m.sy, m.sz));
             }
-            return new RigPose(Collections.unmodifiableMap(frozen), nonUnitScale);
+            return new RigPose(
+                    Collections.unmodifiableMap(frozen),
+                    nonUnitScale,
+                    Collections.unmodifiableSet(new HashSet<>(hiddenSelf)),
+                    Collections.unmodifiableSet(new HashSet<>(hiddenSubtree)));
         }
 
         private Builder composeNormalizedQuat(String part, double rx, double ry, double rz, double rw) {

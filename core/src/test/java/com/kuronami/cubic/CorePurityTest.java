@@ -6,9 +6,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.kuronami.cubic.api.model.BlockbenchAnimator;
 import com.kuronami.cubic.api.model.BlockbenchLoader;
 import com.kuronami.cubic.api.model.CollisionClipTable;
+import com.kuronami.cubic.api.model.PoseModifier;
+import com.kuronami.cubic.api.model.RigAnimLayer;
+import com.kuronami.cubic.api.model.RigAnimPlayer;
+import com.kuronami.cubic.api.collision.PartRaycastHit;
+import com.kuronami.cubic.api.collision.PartTaggedCollider;
 import com.kuronami.cubic.api.rig.FrameCache;
 import com.kuronami.cubic.api.rig.GridBaker;
+import com.kuronami.cubic.api.rig.PartCapsule;
+import com.kuronami.cubic.api.rig.PartMask;
+import com.kuronami.cubic.api.rig.PartTransform;
+import com.kuronami.cubic.api.rig.RigKinematics;
 import com.kuronami.cubic.internal.GridVoxelWriter;
+import com.kuronami.cubic.internal.RigHierarchySolver;
 import com.kuronami.cubic.internal.RigRasterizer;
 import com.kuronami.cubic.internal.SparseTiledGrid;
 import com.kuronami.cubic.internal.TilePool;
@@ -127,8 +137,15 @@ final class CorePurityTest {
         List<Path> deterministicFiles = new ArrayList<>();
         String[] explicitRelPaths = {
             "com/kuronami/cubic/api/rig/RigPose.java",
+            "com/kuronami/cubic/api/rig/PartTransform.java",
+            "com/kuronami/cubic/api/rig/PartCapsule.java",
+            "com/kuronami/cubic/api/rig/PartMask.java",
+            "com/kuronami/cubic/api/rig/RigKinematics.java",
             "com/kuronami/cubic/internal/RigRasterizer.java",
+            "com/kuronami/cubic/internal/RigHierarchySolver.java",
             "com/kuronami/cubic/api/collision/CatenaryCurve.java",
+            "com/kuronami/cubic/api/collision/PartRaycastHit.java",
+            "com/kuronami/cubic/api/collision/PartTaggedCollider.java",
             "com/kuronami/cubic/api/collision/EntityCollisionHelper.java",
             "com/kuronami/cubic/api/collision/VoxelCollider.java",
             "com/kuronami/cubic/api/collision/TranslatingCollider.java"
@@ -193,10 +210,20 @@ final class CorePurityTest {
         assertZeroStaticNonFinalFields(TiledVoxelMesher.class);
         assertZeroStaticNonFinalFields(VoxelColliderBuilder.class);
         assertZeroStaticNonFinalFields(RigRasterizer.class);
+        assertZeroStaticNonFinalFields(RigHierarchySolver.class);
+        assertZeroStaticNonFinalFields(PartMask.class);
+        assertZeroStaticNonFinalFields(PartTransform.class);
+        assertZeroStaticNonFinalFields(PartCapsule.class);
+        assertZeroStaticNonFinalFields(RigKinematics.class);
+        assertZeroStaticNonFinalFields(PartRaycastHit.class);
+        assertZeroStaticNonFinalFields(PartTaggedCollider.class);
         assertZeroStaticNonFinalFields(GridVoxelWriter.class);
         assertZeroStaticNonFinalFields(BlockbenchLoader.class);
         assertZeroStaticNonFinalFields(BlockbenchAnimator.class);
         assertZeroStaticNonFinalFields(CollisionClipTable.class);
+        assertZeroStaticNonFinalFields(RigAnimPlayer.class);
+        assertZeroStaticNonFinalFields(RigAnimLayer.class);
+        assertZeroStaticNonFinalFields(PoseModifier.class);
         assertZeroStaticNonFinalFields(MinimalJsonParser.class);
         assertZeroStaticNonFinalFields(MolangParser.class);
         assertZeroStaticNonFinalFields(MolangExpr.class);

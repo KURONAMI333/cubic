@@ -2,6 +2,7 @@ package com.kuronami.cubic.internal;
 
 import com.kuronami.cubic.api.rig.BoxUvLayout;
 import com.kuronami.cubic.api.rig.FaceUv;
+import com.kuronami.cubic.api.rig.PartMask;
 import com.kuronami.cubic.api.rig.RigPose;
 import com.kuronami.cubic.api.rig.VoxelBox;
 import com.kuronami.cubic.api.rig.VoxelRigDef;
@@ -25,19 +26,9 @@ public final class RigRasterizer {
     private static final long MAX_BOX_AXIS_CELLS = 4096L;
     private static final int GEOMETRY_ONLY_CELL = VoxelColor.FLAG_OCCUPIED | 0x00FFFFFF;
 
-    private static final double SCALE_PRUNE_EPS = 1e-4;
     private static final double DET_PRUNE_EPS = 1e-12;
 
-    private double[] worldPosX = new double[16];
-    private double[] worldPosY = new double[16];
-    private double[] worldPosZ = new double[16];
-    private double[][] worldRots = new double[16][9];
-    private boolean[] pruned = new boolean[16];
-    private final double[] localRotScratch = new double[9];
-    private final double[] eulerScratch = new double[9];
-    private final double[] quatScratch = new double[9];
-    private final double[] rootMatScratch = new double[9];
-    private final double[] invMatScratch = new double[9];
+    private final RigHierarchySolver solver = new RigHierarchySolver();
 
     /**
      * Rasterizes all boxes of {@code def} using their 6-face UV layouts.
@@ -47,7 +38,15 @@ public final class RigRasterizer {
      *         differs from visual occupancy).
      */
     public boolean rasterize(VoxelRigDef def, RigPose pose, GridSpec spec, SparseTiledGrid grid) {
-        return rasterizeInternal(def, pose, spec, grid, false);
+        return rasterize(def, pose, spec, grid, PartMask.ALL);
+    }
+
+    /**
+     * Rasterizes boxes whose owner part matches {@code mask}.
+     */
+    public boolean rasterize(
+            VoxelRigDef def, RigPose pose, GridSpec spec, SparseTiledGrid grid, PartMask mask) {
+        return rasterizeInternal(def, pose, spec, grid, false, mask);
     }
 
     /**
@@ -55,209 +54,48 @@ public final class RigRasterizer {
      * Guarantees identical occupancy across client and server regardless of resource packs.
      */
     public void rasterizeGeometryOnly(VoxelRigDef def, RigPose pose, GridSpec spec, SparseTiledGrid grid) {
-        rasterizeInternal(def, pose, spec, grid, true);
+        rasterizeGeometryOnly(def, pose, spec, grid, PartMask.ALL);
+    }
+
+    /**
+     * Rasterizes pure box geometry for parts whose owner matches {@code mask}.
+     */
+    public void rasterizeGeometryOnly(
+            VoxelRigDef def, RigPose pose, GridSpec spec, SparseTiledGrid grid, PartMask mask) {
+        rasterizeInternal(def, pose, spec, grid, true, mask);
     }
 
     private boolean rasterizeInternal(
-            VoxelRigDef def, RigPose pose, GridSpec spec, SparseTiledGrid grid, boolean geometryOnly) {
+            VoxelRigDef def,
+            RigPose pose,
+            GridSpec spec,
+            SparseTiledGrid grid,
+            boolean geometryOnly,
+            PartMask mask) {
         int partCount = def.partCount();
         if (partCount == 0) {
             return false;
         }
-        ensureScratchCapacity(partCount);
-        boolean hasRoot = def.hasRootPlacement();
-        boolean useAffine = def.hasNonUnitRootScale() || pose.hasNonUnitScale();
-
-        double rtx = 0.0;
-        double rty = 0.0;
-        double rtz = 0.0;
-        if (hasRoot) {
-            if (useAffine && (Math.abs(def.rootScaleW()) <= SCALE_PRUNE_EPS
-                    || Math.abs(def.rootScaleH()) <= SCALE_PRUNE_EPS)) {
-                return false;
-            }
-            rtx = def.rootTx();
-            rty = def.rootTy();
-            rtz = def.rootTz();
-            eulerZYXToMat3(def.rootRotX(), def.rootRotY(), def.rootRotZ(), rootMatScratch);
-            if (useAffine) {
-                double sw = def.rootScaleW();
-                double sh = def.rootScaleH();
-                rootMatScratch[0] *= sw;
-                rootMatScratch[1] *= sw;
-                rootMatScratch[2] *= sw;
-                rootMatScratch[3] *= sh;
-                rootMatScratch[4] *= sh;
-                rootMatScratch[5] *= sh;
-                rootMatScratch[6] *= sw;
-                rootMatScratch[7] *= sw;
-                rootMatScratch[8] *= sw;
-            }
+        solver.solve(def, pose != null ? pose : RigPose.IDENTITY, mask);
+        if (solver.isAllPruned()) {
+            return false;
         }
-
-        if (!useAffine) {
-            return rasterizeRigidFastPath(def, pose, spec, grid, geometryOnly, hasRoot, rtx, rty, rtz);
-        }
-        return rasterizeAffinePath(def, pose, spec, grid, geometryOnly, hasRoot, rtx, rty, rtz);
-    }
-
-    private boolean rasterizeRigidFastPath(
-            VoxelRigDef def,
-            RigPose pose,
-            GridSpec spec,
-            SparseTiledGrid grid,
-            boolean geometryOnly,
-            boolean hasRoot,
-            double rtx,
-            double rty,
-            double rtz) {
-        int partCount = def.partCount();
+        boolean useAffine = solver.isAffine();
         boolean anySkipped = false;
 
         for (int i = 0; i < partCount; i++) {
-            String name = def.partName(i);
-            double lx = def.pivotX(i) + pose.tx(name);
-            double ly = def.pivotY(i) + pose.ty(name);
-            double lz = def.pivotZ(i) + pose.tz(name);
-
-            computeLocalRotation(def, pose, i, name, localRotScratch);
-
-            int parent = def.parentIndex(i);
-            double[] dstRot = worldRots[i];
-            if (parent < 0) {
-                if (!hasRoot) {
-                    worldPosX[i] = lx;
-                    worldPosY[i] = ly;
-                    worldPosZ[i] = lz;
-                    System.arraycopy(localRotScratch, 0, dstRot, 0, 9);
-                } else {
-                    worldPosX[i] = rtx + rootMatScratch[0] * lx + rootMatScratch[1] * ly + rootMatScratch[2] * lz;
-                    worldPosY[i] = rty + rootMatScratch[3] * lx + rootMatScratch[4] * ly + rootMatScratch[5] * lz;
-                    worldPosZ[i] = rtz + rootMatScratch[6] * lx + rootMatScratch[7] * ly + rootMatScratch[8] * lz;
-                    mulMat3(rootMatScratch, localRotScratch, dstRot);
-                }
-            } else {
-                double[] pRot = worldRots[parent];
-                worldPosX[i] = worldPosX[parent] + pRot[0] * lx + pRot[1] * ly + pRot[2] * lz;
-                worldPosY[i] = worldPosY[parent] + pRot[3] * lx + pRot[4] * ly + pRot[5] * lz;
-                worldPosZ[i] = worldPosZ[parent] + pRot[6] * lx + pRot[7] * ly + pRot[8] * lz;
-                mulMat3(pRot, localRotScratch, dstRot);
-            }
-
-            int boxCount = def.boxCount(i);
-            double wpx = worldPosX[i];
-            double wpy = worldPosY[i];
-            double wpz = worldPosZ[i];
-            for (int b = 0; b < boxCount; b++) {
-                VoxelBox box = def.box(i, b);
-                double bcx = box.centerX();
-                double bcy = box.centerY();
-                double bcz = box.centerZ();
-                double cx = wpx + dstRot[0] * bcx + dstRot[1] * bcy + dstRot[2] * bcz;
-                double cy = wpy + dstRot[3] * bcx + dstRot[4] * bcy + dstRot[5] * bcz;
-                double cz = wpz + dstRot[6] * bcx + dstRot[7] * bcy + dstRot[8] * bcz;
-                if (geometryOnly) {
-                    rasterizeBoxGeometryOnly(
-                            cx, cy, cz, dstRot,
-                            box.sx(), box.sy(), box.sz(),
-                            spec, grid);
-                } else {
-                    if (rasterizeBox(
-                            cx, cy, cz, dstRot,
-                            box.sx(), box.sy(), box.sz(),
-                            box.uvLayout(), box.detectEmissive(),
-                            spec, grid)) {
-                        anySkipped = true;
-                    }
-                }
-            }
-        }
-        return anySkipped;
-    }
-
-    private boolean rasterizeAffinePath(
-            VoxelRigDef def,
-            RigPose pose,
-            GridSpec spec,
-            SparseTiledGrid grid,
-            boolean geometryOnly,
-            boolean hasRoot,
-            double rtx,
-            double rty,
-            double rtz) {
-        int partCount = def.partCount();
-        boolean anySkipped = false;
-
-        for (int i = 0; i < partCount; i++) {
-            int parent = def.parentIndex(i);
-            if (parent >= 0 && pruned[parent]) {
-                pruned[i] = true;
+            if (solver.isPruned(i) || solver.isSelfHidden(i)) {
                 continue;
             }
-
-            String name = def.partName(i);
-            double sx = pose.sx(name);
-            double sy = pose.sy(name);
-            double sz = pose.sz(name);
-            if (!Double.isFinite(sx) || !Double.isFinite(sy) || !Double.isFinite(sz)
-                    || Math.abs(sx) <= SCALE_PRUNE_EPS
-                    || Math.abs(sy) <= SCALE_PRUNE_EPS
-                    || Math.abs(sz) <= SCALE_PRUNE_EPS) {
-                pruned[i] = true;
-                continue;
-            }
-
-            double lx = def.pivotX(i) + pose.tx(name);
-            double ly = def.pivotY(i) + pose.ty(name);
-            double lz = def.pivotZ(i) + pose.tz(name);
-
-            computeLocalRotation(def, pose, i, name, localRotScratch);
-            // localMat = R_local * diag(sx, sy, sz)
-            localRotScratch[0] *= sx;
-            localRotScratch[3] *= sx;
-            localRotScratch[6] *= sx;
-            localRotScratch[1] *= sy;
-            localRotScratch[4] *= sy;
-            localRotScratch[7] *= sy;
-            localRotScratch[2] *= sz;
-            localRotScratch[5] *= sz;
-            localRotScratch[8] *= sz;
-
-            double[] dstMat = worldRots[i];
-            if (parent < 0) {
-                if (!hasRoot) {
-                    worldPosX[i] = lx;
-                    worldPosY[i] = ly;
-                    worldPosZ[i] = lz;
-                    System.arraycopy(localRotScratch, 0, dstMat, 0, 9);
-                } else {
-                    worldPosX[i] = rtx + rootMatScratch[0] * lx + rootMatScratch[1] * ly + rootMatScratch[2] * lz;
-                    worldPosY[i] = rty + rootMatScratch[3] * lx + rootMatScratch[4] * ly + rootMatScratch[5] * lz;
-                    worldPosZ[i] = rtz + rootMatScratch[6] * lx + rootMatScratch[7] * ly + rootMatScratch[8] * lz;
-                    mulMat3(rootMatScratch, localRotScratch, dstMat);
-                }
-            } else {
-                double[] pMat = worldRots[parent];
-                worldPosX[i] = worldPosX[parent] + pMat[0] * lx + pMat[1] * ly + pMat[2] * lz;
-                worldPosY[i] = worldPosY[parent] + pMat[3] * lx + pMat[4] * ly + pMat[5] * lz;
-                worldPosZ[i] = worldPosZ[parent] + pMat[6] * lx + pMat[7] * ly + pMat[8] * lz;
-                mulMat3(pMat, localRotScratch, dstMat);
-            }
-
-            if (!invertMat3(dstMat, invMatScratch)) {
-                pruned[i] = true;
-                continue;
-            }
-            pruned[i] = false;
-
             int boxCount = def.boxCount(i);
             if (boxCount == 0) {
                 continue;
             }
-
-            double wpx = worldPosX[i];
-            double wpy = worldPosY[i];
-            double wpz = worldPosZ[i];
+            double[] dstMat = solver.matrix(i);
+            double wpx = solver.posX(i);
+            double wpy = solver.posY(i);
+            double wpz = solver.posZ(i);
+            double[] invMat = useAffine ? solver.inverseMatrix(i) : null;
             for (int b = 0; b < boxCount; b++) {
                 VoxelBox box = def.box(i, b);
                 double bcx = box.centerX();
@@ -266,44 +104,34 @@ public final class RigRasterizer {
                 double cx = wpx + dstMat[0] * bcx + dstMat[1] * bcy + dstMat[2] * bcz;
                 double cy = wpy + dstMat[3] * bcx + dstMat[4] * bcy + dstMat[5] * bcz;
                 double cz = wpz + dstMat[6] * bcx + dstMat[7] * bcy + dstMat[8] * bcz;
-                if (geometryOnly) {
-                    rasterizeBoxAffineGeometryOnly(
-                            cx, cy, cz, dstMat, invMatScratch,
-                            box.sx(), box.sy(), box.sz(),
-                            spec, grid);
-                } else {
-                    if (rasterizeBoxAffine(
-                            cx, cy, cz, dstMat, invMatScratch,
+                if (useAffine) {
+                    if (geometryOnly) {
+                        rasterizeBoxAffineGeometryOnly(
+                                cx, cy, cz, dstMat, invMat,
+                                box.sx(), box.sy(), box.sz(),
+                                spec, grid);
+                    } else if (rasterizeBoxAffine(
+                            cx, cy, cz, dstMat, invMat,
                             box.sx(), box.sy(), box.sz(),
                             box.uvLayout(), box.detectEmissive(),
                             spec, grid)) {
                         anySkipped = true;
                     }
+                } else if (geometryOnly) {
+                    rasterizeBoxGeometryOnly(
+                            cx, cy, cz, dstMat,
+                            box.sx(), box.sy(), box.sz(),
+                            spec, grid);
+                } else if (rasterizeBox(
+                        cx, cy, cz, dstMat,
+                        box.sx(), box.sy(), box.sz(),
+                        box.uvLayout(), box.detectEmissive(),
+                        spec, grid)) {
+                    anySkipped = true;
                 }
             }
         }
         return anySkipped;
-    }
-
-    private void computeLocalRotation(VoxelRigDef def, RigPose pose, int partIdx, String name, double[] out) {
-        double rx = def.restEulerX(partIdx) + pose.erx(name);
-        double ry = def.restEulerY(partIdx) + pose.ery(name);
-        double rz = def.restEulerZ(partIdx) + pose.erz(name);
-        double qx = pose.qx(name);
-        double qy = pose.qy(name);
-        double qz = pose.qz(name);
-        double qw = pose.qw(name);
-        if (rx == 0.0 && ry == 0.0 && rz == 0.0) {
-            quatToMat3(qx, qy, qz, qw, out);
-            return;
-        }
-        eulerZYXToMat3(rx, ry, rz, eulerScratch);
-        if (qx == 0.0 && qy == 0.0 && qz == 0.0 && qw == 1.0) {
-            System.arraycopy(eulerScratch, 0, out, 0, 9);
-            return;
-        }
-        quatToMat3(qx, qy, qz, qw, quatScratch);
-        mulMat3(eulerScratch, quatScratch, out);
     }
 
     public static void rasterizeBox(
@@ -1048,7 +876,7 @@ public final class RigRasterizer {
         out[8] = 1.0 - 2.0 * (xx + yy);
     }
 
-    private static void mulMat3(double[] a, double[] b, double[] out) {
+    static void mulMat3(double[] a, double[] b, double[] out) {
         double a00 = a[0], a01 = a[1], a02 = a[2];
         double a10 = a[3], a11 = a[4], a12 = a[5];
         double a20 = a[6], a21 = a[7], a22 = a[8];
@@ -1070,14 +898,4 @@ public final class RigRasterizer {
         out[8] = a20 * b02 + a21 * b12 + a22 * b22;
     }
 
-    private void ensureScratchCapacity(int count) {
-        if (worldPosX.length < count) {
-            int cap = Math.max(count, worldPosX.length << 1);
-            worldPosX = new double[cap];
-            worldPosY = new double[cap];
-            worldPosZ = new double[cap];
-            worldRots = new double[cap][9];
-            pruned = new boolean[cap];
-        }
-    }
 }

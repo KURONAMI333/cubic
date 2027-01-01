@@ -21,6 +21,7 @@ import java.util.Objects;
 public final class VoxelRigDef {
     private final String[] partNames;
     private final int[] parentIndices;
+    private final int[] ownerPartIndices;
     private final double[] pivotX;
     private final double[] pivotY;
     private final double[] pivotZ;
@@ -43,6 +44,7 @@ public final class VoxelRigDef {
     private VoxelRigDef(
             String[] partNames,
             int[] parentIndices,
+            int[] ownerPartIndices,
             double[] pivotX,
             double[] pivotY,
             double[] pivotZ,
@@ -62,6 +64,7 @@ public final class VoxelRigDef {
             boolean hasRootPlacement) {
         this.partNames = partNames;
         this.parentIndices = parentIndices;
+        this.ownerPartIndices = ownerPartIndices;
         this.pivotX = pivotX;
         this.pivotY = pivotY;
         this.pivotZ = pivotZ;
@@ -108,6 +111,21 @@ public final class VoxelRigDef {
 
     public int parentIndex(int index) {
         return parentIndices[index];
+    }
+
+    /**
+     * Returns the index of the part that owns this part's boxes. For ordinary parts this is
+     * {@code index}; for synthetic cube parts it is the originating bone part.
+     */
+    public int ownerPartIndex(int index) {
+        return ownerPartIndices[index];
+    }
+
+    /**
+     * Returns the name of the part that owns this part's boxes.
+     */
+    public String ownerPartName(int index) {
+        return partNames[ownerPartIndices[index]];
     }
 
     public double pivotX(int index) {
@@ -201,6 +219,7 @@ public final class VoxelRigDef {
         private static final class PartEntry {
             final String name;
             final String parent;
+            final String ownerName;
             final double px;
             final double py;
             final double pz;
@@ -212,6 +231,7 @@ public final class VoxelRigDef {
             PartEntry(
                     String name,
                     String parent,
+                    String ownerName,
                     double px,
                     double py,
                     double pz,
@@ -220,6 +240,7 @@ public final class VoxelRigDef {
                     double restRz) {
                 this.name = name;
                 this.parent = parent;
+                this.ownerName = ownerName;
                 this.px = px;
                 this.py = py;
                 this.pz = pz;
@@ -261,7 +282,7 @@ public final class VoxelRigDef {
             if (entries.containsKey(name)) {
                 throw new IllegalArgumentException("Duplicate rig part name: " + name);
             }
-            entries.put(name, new PartEntry(name, null, pivotX, pivotY, pivotZ, restRx, restRy, restRz));
+            entries.put(name, new PartEntry(name, null, null, pivotX, pivotY, pivotZ, restRx, restRy, restRz));
             return this;
         }
 
@@ -288,7 +309,43 @@ public final class VoxelRigDef {
             if (entries.containsKey(name)) {
                 throw new IllegalArgumentException("Duplicate rig part name: " + name);
             }
-            entries.put(name, new PartEntry(name, parent, pivotX, pivotY, pivotZ, restRx, restRy, restRz));
+            entries.put(name, new PartEntry(name, parent, null, pivotX, pivotY, pivotZ, restRx, restRy, restRz));
+            return this;
+        }
+
+        /**
+         * Adds a child part whose boxes logically belong to {@code ownerPartName}. Used for
+         * synthetic cube parts so owner-based masks and collision attribution can map back to the
+         * originating bone without parsing part names.
+         */
+        public Builder ownedChild(
+                String parent,
+                String name,
+                String ownerPartName,
+                double pivotX,
+                double pivotY,
+                double pivotZ,
+                double restRx,
+                double restRy,
+                double restRz) {
+            validatePartName(parent);
+            validatePartName(name);
+            validatePartName(ownerPartName);
+            validateFiniteTriple(pivotX, pivotY, pivotZ, "Pivot coordinates");
+            validateFiniteTriple(restRx, restRy, restRz, "Rest Euler angles");
+            if (!entries.containsKey(ownerPartName)) {
+                throw new IllegalArgumentException("Unknown owner rig part: " + ownerPartName);
+            }
+            if (parent.equals(name)) {
+                throw new IllegalArgumentException("Part cannot be its own parent: " + name);
+            }
+            if (entries.containsKey(name)) {
+                throw new IllegalArgumentException("Duplicate rig part name: " + name);
+            }
+            entries.put(
+                    name,
+                    new PartEntry(
+                            name, parent, ownerPartName, pivotX, pivotY, pivotZ, restRx, restRy, restRz));
             return this;
         }
 
@@ -418,6 +475,7 @@ public final class VoxelRigDef {
 
             String[] names = new String[count];
             int[] parentIdx = new int[count];
+            int[] ownerIdx = new int[count];
             double[] px = new double[count];
             double[] py = new double[count];
             double[] pz = new double[count];
@@ -449,8 +507,21 @@ public final class VoxelRigDef {
                 }
             }
 
+            for (int i = 0; i < count; i++) {
+                PartEntry e = ordered.get(i);
+                if (e.ownerName == null) {
+                    ownerIdx[i] = i;
+                } else {
+                    Integer oIdx = map.get(e.ownerName);
+                    if (oIdx == null) {
+                        throw new IllegalArgumentException("Unknown owner rig part: " + e.ownerName);
+                    }
+                    ownerIdx[i] = oIdx;
+                }
+            }
+
             return new VoxelRigDef(
-                    names, parentIdx, px, py, pz, rrx, rry, rrz, boxArr, Collections.unmodifiableMap(map),
+                    names, parentIdx, ownerIdx, px, py, pz, rrx, rry, rrz, boxArr, Collections.unmodifiableMap(map),
                     rootTx, rootTy, rootTz, rootScaleW, rootScaleH, rootRotX, rootRotY, rootRotZ, hasRootPlacement);
         }
 

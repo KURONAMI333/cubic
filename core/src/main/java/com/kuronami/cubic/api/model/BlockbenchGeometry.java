@@ -375,9 +375,10 @@ public final class BlockbenchGeometry {
                     double cgy = cube.hasPivot ? cube.py * INV_16 : bgy;
                     double cgz = cube.hasPivot ? cube.pz * INV_16 : bgz;
                     String synthName = allocateSyntheticPartName(bone.name, ci, usedNames);
-                    rb.child(
+                    rb.ownedChild(
                             bone.name,
                             synthName,
+                            bone.name,
                             cgx - bgx,
                             cgy - bgy,
                             cgz - bgz,

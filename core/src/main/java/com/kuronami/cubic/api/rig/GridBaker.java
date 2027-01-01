@@ -1,5 +1,6 @@
 package com.kuronami.cubic.api.rig;
 
+import com.kuronami.cubic.api.collision.PartTaggedCollider;
 import com.kuronami.cubic.api.collision.VoxelCollider;
 import com.kuronami.cubic.api.voxel.GridSpec;
 import com.kuronami.cubic.api.voxel.VoxelFrame;
@@ -10,6 +11,9 @@ import com.kuronami.cubic.internal.SparseTiledGrid;
 import com.kuronami.cubic.internal.TilePool;
 import com.kuronami.cubic.internal.TiledVoxelMesher;
 import com.kuronami.cubic.internal.collision.VoxelColliderBuilder;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 
@@ -49,18 +53,32 @@ public final class GridBaker {
     }
 
     public VoxelFrame bake(VoxelRigDef def, RigPose pose, GridSpec spec, VoxelFrame previous, boolean buildShadow) {
+        return bake(def, pose, spec, previous, buildShadow, PartMask.ALL);
+    }
+
+    /**
+     * Bakes only the owner parts selected by {@code mask}.
+     */
+    public VoxelFrame bake(
+            VoxelRigDef def,
+            RigPose pose,
+            GridSpec spec,
+            VoxelFrame previous,
+            boolean buildShadow,
+            PartMask mask) {
         Objects.requireNonNull(def, "def");
         Objects.requireNonNull(spec, "spec");
         if (baking) {
             throw new IllegalStateException("Reentrant GridBaker invocation is not allowed");
         }
         RigPose effectivePose = pose != null ? pose : RigPose.IDENTITY;
+        PartMask effectiveMask = mask != null ? mask : PartMask.ALL;
 
         baking = true;
         grid.clear();
         try {
             long rasterStart = System.nanoTime();
-            rasterizer.rasterize(def, effectivePose, spec, grid);
+            rasterizer.rasterize(def, effectivePose, spec, grid, effectiveMask);
             long rasterEnd = System.nanoTime();
             lastRasterNanos = rasterEnd - rasterStart;
             lastColliderNanos = 0L;
@@ -116,6 +134,19 @@ public final class GridBaker {
      */
     public VoxelCollider bakeCollider(
             VoxelRigDef def, RigPose pose, GridSpec spec, VoxelCollider previous, CollisionSource source) {
+        return bakeCollider(def, pose, spec, previous, source, PartMask.ALL);
+    }
+
+    /**
+     * Bakes only a {@link VoxelCollider} for the owner parts selected by {@code mask}.
+     */
+    public VoxelCollider bakeCollider(
+            VoxelRigDef def,
+            RigPose pose,
+            GridSpec spec,
+            VoxelCollider previous,
+            CollisionSource source,
+            PartMask mask) {
         Objects.requireNonNull(def, "def");
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(source, "source");
@@ -123,15 +154,16 @@ public final class GridBaker {
             throw new IllegalStateException("Reentrant GridBaker invocation is not allowed");
         }
         RigPose effectivePose = pose != null ? pose : RigPose.IDENTITY;
+        PartMask effectiveMask = mask != null ? mask : PartMask.ALL;
 
         baking = true;
         grid.clear();
         try {
             long rasterStart = System.nanoTime();
             if (source == CollisionSource.GEOMETRY_ONLY) {
-                rasterizer.rasterizeGeometryOnly(def, effectivePose, spec, grid);
+                rasterizer.rasterizeGeometryOnly(def, effectivePose, spec, grid, effectiveMask);
             } else {
-                rasterizer.rasterize(def, effectivePose, spec, grid);
+                rasterizer.rasterize(def, effectivePose, spec, grid, effectiveMask);
             }
             long rasterEnd = System.nanoTime();
             lastRasterNanos = rasterEnd - rasterStart;
@@ -197,6 +229,20 @@ public final class GridBaker {
             BakedRigSnapshot previous,
             boolean buildShadow,
             CollisionSource source) {
+        return bakeWithCollider(def, pose, spec, previous, buildShadow, source, PartMask.ALL);
+    }
+
+    /**
+     * Single-pass combined bake for the owner parts selected by {@code mask}.
+     */
+    public BakedRigSnapshot bakeWithCollider(
+            VoxelRigDef def,
+            RigPose pose,
+            GridSpec spec,
+            BakedRigSnapshot previous,
+            boolean buildShadow,
+            CollisionSource source,
+            PartMask mask) {
         Objects.requireNonNull(def, "def");
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(source, "source");
@@ -204,12 +250,13 @@ public final class GridBaker {
             throw new IllegalStateException("Reentrant GridBaker invocation is not allowed");
         }
         RigPose effectivePose = pose != null ? pose : RigPose.IDENTITY;
+        PartMask effectiveMask = mask != null ? mask : PartMask.ALL;
 
         baking = true;
         grid.clear();
         try {
             long rasterStart = System.nanoTime();
-            boolean skippedTransparent = rasterizer.rasterize(def, effectivePose, spec, grid);
+            boolean skippedTransparent = rasterizer.rasterize(def, effectivePose, spec, grid, effectiveMask);
             long rasterEnd = System.nanoTime();
             lastRasterNanos = rasterEnd - rasterStart;
 
@@ -222,7 +269,7 @@ public final class GridBaker {
             if (source == CollisionSource.GEOMETRY_ONLY && skippedTransparent) {
                 grid.clear();
                 long colRasterStart = System.nanoTime();
-                rasterizer.rasterizeGeometryOnly(def, effectivePose, spec, grid);
+                rasterizer.rasterizeGeometryOnly(def, effectivePose, spec, grid, effectiveMask);
                 long colRasterEnd = System.nanoTime();
                 lastRasterNanos += (colRasterEnd - colRasterStart);
                 collider = finishBakeCollider(spec, prevCollider);
@@ -237,6 +284,101 @@ public final class GridBaker {
                 return BakedRigSnapshot.EMPTY;
             }
             return new BakedRigSnapshot(frame, collider);
+        } finally {
+            grid.clear();
+            baking = false;
+        }
+    }
+
+    /**
+     * Bakes a combined collider plus per-owner colliders with deterministic overlap priority.
+     * Each owner collider is produced by re-rasterizing only that owner's selected parts, so the
+     * result never stores per-voxel part tags and remains bit-identical to the corresponding
+     * {@link PartMask#only(String...)} bake.
+     */
+    public PartTaggedCollider bakePartCollider(
+            VoxelRigDef def,
+            RigPose pose,
+            GridSpec spec,
+            PartMask mask,
+            List<String> priorityOrder,
+            PartTaggedCollider previous,
+            CollisionSource source) {
+        Objects.requireNonNull(def, "def");
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(source, "source");
+        if (baking) {
+            throw new IllegalStateException("Reentrant GridBaker invocation is not allowed");
+        }
+        RigPose effectivePose = pose != null ? pose : RigPose.IDENTITY;
+        PartMask effectiveMask = mask != null ? mask : PartMask.ALL;
+        RigKinematics kinematics = RigKinematics.solve(def, effectivePose, effectiveMask);
+
+        baking = true;
+        grid.clear();
+        try {
+            long rasterStart = System.nanoTime();
+            if (source == CollisionSource.GEOMETRY_ONLY) {
+                rasterizer.rasterizeGeometryOnly(def, effectivePose, spec, grid, effectiveMask);
+            } else {
+                rasterizer.rasterize(def, effectivePose, spec, grid, effectiveMask);
+            }
+            long rasterEnd = System.nanoTime();
+            lastRasterNanos = rasterEnd - rasterStart;
+            lastMeshNanos = 0L;
+
+            VoxelCollider prevCombined = previous != null ? previous.combined() : null;
+            VoxelCollider combined = finishBakeCollider(spec, prevCombined);
+
+            LinkedHashMap<Integer, VoxelCollider> partColliders = new LinkedHashMap<>();
+            List<String> visibleOwnerNames = new ArrayList<>();
+            int partCount = def.partCount();
+            for (int owner = 0; owner < partCount; owner++) {
+                if (def.ownerPartIndex(owner) != owner) {
+                    continue;
+                }
+                PartTransform transform = kinematics.transform(owner);
+                if (transform == null || !transform.isVisible()) {
+                    continue;
+                }
+                visibleOwnerNames.add(def.partName(owner));
+            }
+            long colliderNanos = 0L;
+            for (String ownerName : visibleOwnerNames) {
+                grid.clear();
+                long partRasterStart = System.nanoTime();
+                if (source == CollisionSource.GEOMETRY_ONLY) {
+                    rasterizer.rasterizeGeometryOnly(
+                            def, effectivePose, spec, grid, PartMask.only(ownerName));
+                } else {
+                    rasterizer.rasterize(def, effectivePose, spec, grid, PartMask.only(ownerName));
+                }
+                long partRasterEnd = System.nanoTime();
+                lastRasterNanos += (partRasterEnd - partRasterStart);
+                int ownerIndex = def.partIndex(ownerName);
+                VoxelCollider prevPart = previous != null
+                        ? previous.colliderForPart(ownerIndex)
+                        : VoxelCollider.EMPTY;
+                long colStart = System.nanoTime();
+                VoxelCollider partCollider = finishBakeCollider(spec, prevPart);
+                colliderNanos += (System.nanoTime() - colStart);
+                if (!partCollider.isEmpty()) {
+                    partColliders.put(ownerIndex, partCollider);
+                }
+            }
+            lastColliderNanos = colliderNanos;
+
+            PartTaggedCollider result = new PartTaggedCollider(
+                    combined,
+                    spec,
+                    kinematics,
+                    partColliders,
+                    priorityOrder,
+                    effectiveMask);
+            if (previous != null && result.equals(previous)) {
+                return previous;
+            }
+            return result;
         } finally {
             grid.clear();
             baking = false;
